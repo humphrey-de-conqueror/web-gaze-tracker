@@ -1,0 +1,7 @@
+{
+  "name": "gaze_inference",
+  "version": "1.0.0",
+  "deployment": { "mode": "local" },
+  "exports": ["predict_gaze_v1"],
+  "dependencies": []
+}

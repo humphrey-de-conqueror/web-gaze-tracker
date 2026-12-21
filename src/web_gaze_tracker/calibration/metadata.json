@@ -1,0 +1,7 @@
+{
+  "name": "calibration",
+  "version": "1.0.0",
+  "deployment": { "mode": "local" },
+  "exports": ["calibrate_v1", "map_to_screen_v1"],
+  "dependencies": ["gaze_inference"]
+}

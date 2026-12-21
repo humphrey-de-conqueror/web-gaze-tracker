@@ -1,0 +1,7 @@
+{
+  "name": "face_capture",
+  "version": "1.0.0",
+  "deployment": { "mode": "local" },
+  "exports": ["capture_frame_v1"],
+  "dependencies": []
+}
