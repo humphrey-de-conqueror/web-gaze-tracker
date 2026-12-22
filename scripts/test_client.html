@@ -74,15 +74,39 @@
       100% { scale: 1.05; filter: brightness(1.0); }
     }
   </style>
+<style>
+  /* Smooth glide from 16th dot to center for recenter cat */
+  .cat-glide-transition {
+    transition: left 1.4s cubic-bezier(0.22, 1, 0.36, 1),
+                top 1.4s cubic-bezier(0.22, 1, 0.36, 1),
+                transform 0.25s ease !important;
+  }
+  #recenter-hint {
+    position: fixed;
+    top: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(15, 23, 42, 0.88);
+    color: #fff;
+    padding: 10px 18px;
+    border-radius: 999px;
+    font-size: 15px;
+    font-weight: 600;
+    z-index: 9999;
+    pointer-events: none;
+    display: none;
+  }
+</style>
 </head>
 <body>
+<div id="recenter-hint">Once the cat turns orange, keep hitting Space to attack it!</div>
   <div id="hud">
     <div><strong>Status:</strong> <span id="status">Connecting...</span></div>
     <div id="live">Latency: -- ms | Yaw/Pitch: --</div>
-    <div id="instructions">Click <b>Start Cat Calibration</b>. The panel will hide, a 3-2-1 countdown will appear top-left, then follow the cat slowly.</div>
+    <div id="instructions"></div>
     <div>
       <button onclick="startHybridCat()">Start Cat Calibration</button>
-      <button onclick="startEval()">Run 5-Pt Test</button>
+      <button onclick="startEval()">Validate Accuracy</button>
     </div>
     <pre id="report"></pre>
   </div>
@@ -231,17 +255,30 @@
       }
 
       mode = 'idle';
-      targetEl.style.display = 'none';
-      const res = await fetch(`${API}/calibrate`, {
-        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(collected),
-      });
-      const calReport = await res.json();
+      targetEl.className = '';
+      const centerPt = pt(0.50, 0.50);
+      const hintEl = document.getElementById('recenter-hint');
+      if (hintEl) hintEl.style.display = 'block';
 
-      // Dynamic stability-gated recenter: jitter at center until 20 frames have std < 35px, then burst
+      // Start calibration request while keeping the cat visible at dot 16
+      const calPromise = fetch(`${API}/calibrate`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(collected),
+      }).then((r) => r.json());
+
+      // Smoothly glide cat from dot 16 to center
+      targetEl.style.display = 'block';
+      targetEl.classList.add('cat-glide-transition');
+      void targetEl.offsetWidth; // force reflow so transition always plays
+      targetEl.style.left = `${centerPt.x}px`;
+      targetEl.style.top = `${centerPt.y}px`;
+
+      const [calReport] = await Promise.all([calPromise, sleep(1450)]);
+      targetEl.classList.remove('cat-glide-transition');
+
+      // Dynamic stability-gated recenter: Space-to-attack at center
       mode = 'eval';
       document.body.classList.add('calibrating');
       gazeEl.style.display = 'none';
-      const centerPt = pt(0.50, 0.50);
 
       let recRes = { locked: false, samples: [] };
       try {
@@ -253,6 +290,7 @@
         console.error("Dynamic recenter failed:", err);
       } finally {
         mode = 'idle';
+        if (hintEl) hintEl.style.display = 'none';
         document.body.classList.remove('calibrating');
         hudEl.classList.remove('hidden');
         targetEl.style.display = 'none';
@@ -273,7 +311,7 @@
       }
 
       reportEl.textContent = JSON.stringify({ calibrate: calReport, recenter: recReport }, null, 2);
-      instEl.innerHTML = `Calibrated on <b>${collected.length}</b> frames + auto-recentered! Now click <b>Run 5-Pt Test</b>.`;
+      instEl.innerHTML = `Calibrated on <b>${collected.length}</b> frames + auto-recentered! Now click <b>Validate Accuracy</b>.`;
       // Smoothly bring panel back
       document.body.classList.remove('calibrating');
       hudEl.classList.remove('hidden');
@@ -455,7 +493,7 @@
         body: JSON.stringify(recPayload),
       });
       const recReport = await r2.json();
-      instEl.innerHTML = `Recentered! offset=(<b>${recReport.offset_x_px.toFixed(1)}</b>, <b>${recReport.offset_y_px.toFixed(1)}</b>) px. Now click <b>Run 5-Pt Test</b>.`;
+      instEl.innerHTML = `Recentered! offset=(<b>${recReport.offset_x_px.toFixed(1)}</b>, <b>${recReport.offset_y_px.toFixed(1)}</b>) px. Now click <b>Validate Accuracy</b>.`;
     } else {
       instEl.innerHTML = `Recenter timed out (${recRes.samples?.length || 0} samples). Keep eyes steady on the center cat and try again.`;
     }
@@ -524,6 +562,23 @@
     });
   }
 
+</script>
+<script data-attack-cooldown="true">
+  (() => {
+    const SPACE_ATTACK_COOLDOWN_MS = 450;
+    let lastSpaceAttackAt = 0;
+    window.addEventListener("keydown", (e) => {
+      if (e.code === "Space") {
+        const now = performance.now();
+        if (now - lastSpaceAttackAt < SPACE_ATTACK_COOLDOWN_MS) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          return;
+        }
+        lastSpaceAttackAt = now;
+      }
+    }, true);
+  })();
 </script>
 </body>
 </html>

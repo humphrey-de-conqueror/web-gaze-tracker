@@ -191,7 +191,7 @@ def evaluate(samples: list[EvalSamplePayload], px_per_cm: float = 37.8, hit_radi
         "generalization_gap_px": (
             mean_euclid - _train_mean_euclid if _train_mean_euclid is not None else None
         ),
-        "tracking_availability_pct": (
+        "tracking_availability_pct": min(100.0, max(0.0, ())
             (_detected_frames / _total_frames) * 100.0 if _total_frames else 0.0
         ),
         "x_metrics": _regression_metrics(tx, px),
