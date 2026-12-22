@@ -1,3 +1,5 @@
+import io
+import time
 from pathlib import Path
 from typing import Any
 
@@ -6,7 +8,6 @@ from fastapi import FastAPI, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from openvino import Core
 from PIL import Image
-import io
 
 app = FastAPI(title="WebGazeTracker NPU Server")
 app.add_middleware(
@@ -21,6 +22,11 @@ core = Core()
 compiled_model: Any = None
 active_device: str | None = None
 
+# L2CS-Net Gaze360: 90 bins spanning [-180, +180) deg at 4 deg/bin
+_IDX_TENSOR = np.arange(90, dtype=np.float32)
+_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+
 if MODEL_PATH.exists():
     device = "NPU" if "NPU" in core.available_devices else "CPU"
     compiled_model = core.compile_model(str(MODEL_PATH), device)
@@ -28,6 +34,14 @@ if MODEL_PATH.exists():
     print(f"[npu_server] Loaded {MODEL_PATH} on {active_device}")
 else:
     print(f"[npu_server] Model not found at {MODEL_PATH} (running in health-check mode)")
+
+
+def _softmax_to_deg(logits: np.ndarray) -> float:
+    x = logits.reshape(-1).astype(np.float32)
+    x = x - np.max(x)
+    probs = np.exp(x)
+    probs /= np.sum(probs)
+    return float(np.sum(probs * _IDX_TENSOR) * 4.0 - 180.0)
 
 
 @app.get("/health")
@@ -43,17 +57,26 @@ def health() -> dict[str, Any]:
 
 @app.post("/predict")
 async def predict(file: UploadFile = File(...)) -> dict[str, Any]:
-    raw = await file.read()
-    img = Image.open(io.BytesIO(raw)).convert("RGB").resize((448, 448))
-    arr = np.asarray(img, dtype=np.float32) / 255.0
-    # ImageNet normalization expected by L2CS-Net (ResNet-50)
-    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
-    std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
-    arr = ((arr - mean) / std).transpose(2, 0, 1)[None, ...]
-
     if compiled_model is None:
         return {"error": f"Place exported model at {MODEL_PATH} first."}
 
+    raw = await file.read()
+    img = Image.open(io.BytesIO(raw)).convert("RGB").resize((448, 448))
+    arr = np.asarray(img, dtype=np.float32) / 255.0
+    arr = ((arr - _MEAN) / _STD).transpose(2, 0, 1)[None, ...]
+
+    t0 = time.perf_counter()
     out = compiled_model([arr])
+    latency_ms = (time.perf_counter() - t0) * 1000.0
+
     outputs = [np.asarray(v) for v in out.values()]
-    return {"device": active_device, "raw_output_shapes": [list(o.shape) for o in outputs]}
+    # L2CS.forward returns (gaze_pitch, gaze_yaw) or (gaze_yaw, gaze_pitch)
+    yaw_deg = _softmax_to_deg(outputs[0])
+    pitch_deg = _softmax_to_deg(outputs[1])
+
+    return {
+        "device": active_device,
+        "yaw_deg": round(yaw_deg, 3),
+        "pitch_deg": round(pitch_deg, 3),
+        "latency_ms": round(latency_ms, 2),
+    }
