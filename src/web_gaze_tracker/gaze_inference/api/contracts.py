@@ -10,7 +10,14 @@ class GazeAngleDTO:
 
 
 class GazePredictor(Protocol):
-    def predict(self, crop_bytes: bytes, width: int, height: int, channels: int) -> GazeAngleDTO: ...
+    def predict(
+        self,
+        crop_bytes: bytes,
+        width: int,
+        height: int,
+        channels: int,
+        norm_rot: tuple[float, ...] | None = None,
+    ) -> GazeAngleDTO: ...
 
 
 def predict_gaze_v1(
@@ -19,6 +26,7 @@ def predict_gaze_v1(
     width: int,
     height: int,
     channels: int,
+    norm_rot: tuple[float, ...] | None = None,
 ) -> GazeAngleDTO:
     """Public v1 API: maps an image crop to 3D gaze (yaw, pitch) angles."""
-    return predictor.predict(crop_bytes, width, height, channels)
+    return predictor.predict(crop_bytes, width, height, channels, norm_rot=norm_rot)

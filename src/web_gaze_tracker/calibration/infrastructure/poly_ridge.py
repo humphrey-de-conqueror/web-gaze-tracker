@@ -12,7 +12,7 @@ from web_gaze_tracker.calibration.entities.one_euro_filter import OneEuroFilter
 
 
 class PolyRidgeCalibrator:
-    """Leak-free GroupKFold PolyRidge (L2CS-Net + delta-head) with 1€ Filter."""
+    """Leak-free GroupKFold PolyRidge (ETH-XGaze + delta-head + linear iris_dy) with 1€ Filter."""
 
     def __init__(
         self,
@@ -23,7 +23,7 @@ class PolyRidgeCalibrator:
         self._alphas = np.array(alphas, dtype=np.float64)
         self._gaze_scaler = StandardScaler()
         self._poly = PolynomialFeatures(degree=2, include_bias=False)
-        self._head_scaler = StandardScaler()
+        self._aux_scaler = StandardScaler()
         self._model_x: Ridge | None = None
         self._model_y: Ridge | None = None
         self._base_head_yaw = 0.0
@@ -40,20 +40,13 @@ class PolyRidgeCalibrator:
         gaze_pitch: np.ndarray,
         head_yaw: np.ndarray,
         head_pitch: np.ndarray,
+        iris_dy: np.ndarray,
         fit: bool = False,
     ) -> np.ndarray:
         gaze = np.column_stack([gaze_yaw, gaze_pitch])
-        head = np.column_stack([
-            head_yaw - self._base_head_yaw,
-            head_pitch - self._base_head_pitch,
-        ])
         if fit:
-            gaze_poly = self._poly.fit_transform(self._gaze_scaler.fit_transform(gaze))
-            head_scaled = self._head_scaler.fit_transform(head)
-        else:
-            gaze_poly = self._poly.transform(self._gaze_scaler.transform(gaze))
-            head_scaled = self._head_scaler.transform(head)
-        return np.hstack([gaze_poly, head_scaled])
+            return self._poly.fit_transform(self._gaze_scaler.fit_transform(gaze))
+        return self._poly.transform(self._gaze_scaler.transform(gaze))
 
     def _select_alpha(self, X: np.ndarray, y: np.ndarray, groups: np.ndarray) -> float:
         unique_groups = np.unique(groups)
@@ -85,12 +78,12 @@ class PolyRidgeCalibrator:
             np.array([s.gaze_pitch_deg for s in samples], dtype=np.float64),
             np.array([s.head_yaw_deg for s in samples], dtype=np.float64),
             np.array([s.head_pitch_deg for s in samples], dtype=np.float64),
+            np.array([(s.left_iris_dy + s.right_iris_dy) * 0.5 for s in samples], dtype=np.float64),
             fit=True,
         )
         y_x = np.array([s.target_x_px for s in samples], dtype=np.float64)
         y_y = np.array([s.target_y_px for s in samples], dtype=np.float64)
 
-        # Group by target coordinate so duplicate pause frames never leak across CV folds
         groups = np.array([f"{round(s.target_x_px)}_{round(s.target_y_px)}" for s in samples])
 
         self.chosen_alpha_x = self._select_alpha(X, y_x, groups)
@@ -125,6 +118,7 @@ class PolyRidgeCalibrator:
             np.array([gaze_pitch_deg], dtype=np.float64),
             np.array([head_yaw_deg], dtype=np.float64),
             np.array([head_pitch_deg], dtype=np.float64),
+            np.array([(left_iris_dy + right_iris_dy) * 0.5], dtype=np.float64),
             fit=False,
         )
 

@@ -18,7 +18,7 @@ from web_gaze_tracker.calibration.infrastructure.poly_ridge import PolyRidgeCali
 from web_gaze_tracker.face_capture.api.contracts import capture_frame_v1
 from web_gaze_tracker.face_capture.infrastructure.mediapipe_capture import MediaPipeFrameCapturer
 from web_gaze_tracker.gaze_inference.api.contracts import predict_gaze_v1
-from web_gaze_tracker.gaze_inference.infrastructure.l2cs_gaze import L2CSGazePredictor
+from web_gaze_tracker.gaze_inference.infrastructure.eth_xgaze import EthXGazeEstimator
 
 app = FastAPI(title="Web Gaze Tracker Service", version="0.2.0")
 
@@ -31,7 +31,7 @@ app.add_middleware(
 )
 
 capturer = MediaPipeFrameCapturer(camera_index=0)
-predictor = L2CSGazePredictor("models/l2cs_gaze360_resnet50.safetensors")
+predictor = EthXGazeEstimator(device="cpu")
 calibrator = PolyRidgeCalibrator(min_cutoff=1.0, beta=0.007)
 
 _is_calibrated = False
@@ -79,7 +79,7 @@ def _regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, flo
 def health() -> dict[str, Any]:
     return {
         "status": "ok",
-        "backend": "mediapipe+l2cs+polyridge",
+        "backend": "mediapipe+ethxgaze+polyridge",
         "calibrated": _is_calibrated,
         "tracking_availability": (_detected_frames / _total_frames) if _total_frames else 0.0,
     }
@@ -182,9 +182,13 @@ def recenter(samples: list[RecenterPayload]) -> dict[str, Any]:
     raw_ox = float(np.median([s.pred_x_px - s.target_x_px for s in samples]))
     raw_oy = float(np.median([s.pred_y_px - s.target_y_px for s in samples]))
     # Clamp to +-60 px so a single bad hold/blink can never corrupt the whole screen
-    _offset_x = float(np.clip(raw_ox, -60.0, 60.0))
-    _offset_y = float(np.clip(raw_oy, -60.0, 60.0))
-    return {"status": "recentered", "offset_x_px": _offset_x, "offset_y_px": _offset_y}
+    # Re-enable recenter now that pure denormalized gaze has ~22px scatter on both axes
+    if len(samples) >= 8:
+        # Damped recenter (0.6x) + safe clamp prevents overshooting past zero
+        _offset_x = float(np.clip(raw_ox * 0.6, -120.0, 120.0))
+        _offset_y = float(np.clip(raw_oy * 0.6, -100.0, 100.0))
+    print(f"[recenter] n={len(samples)} raw=({raw_ox:.1f}, {raw_oy:.1f}) clamped=({_offset_x:.1f}, {_offset_y:.1f})")
+    return {"status": "recentered", "offset_x_px": _offset_x, "offset_y_px": _offset_y, "raw_offset_x_px": raw_ox, "raw_offset_y_px": raw_oy}
 
 
 @app.websocket("/ws/gaze")
@@ -205,6 +209,7 @@ async def gaze_stream(websocket: WebSocket) -> None:
                     frame.face_crop.width,
                     frame.face_crop.height,
                     frame.face_crop.channels,
+                norm_rot=frame.head_pose.norm_rot,
                 )
                 latency_ms = (time.perf_counter() - t0) * 1000.0
 

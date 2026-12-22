@@ -12,6 +12,7 @@ class HeadPoseDTO:
     left_iris_dy: float = 0.0
     right_iris_dx: float = 0.0
     right_iris_dy: float = 0.0
+    norm_rot: tuple[float, ...] | None = None
 
 
 @dataclass(frozen=True)

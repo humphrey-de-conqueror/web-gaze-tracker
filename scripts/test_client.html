@@ -28,14 +28,21 @@
       transition: transform 0.25s ease, background 0.25s ease, box-shadow 0.25s ease;
     }
     #target.pause { background: #22c55e; box-shadow: 0 0 24px rgba(34,197,94,0.95); transform: scale(1.18); }
-    #target.recenter {
-      background: #06b6d4; box-shadow: 0 0 36px rgba(6,182,212,1);
-      transform: scale(1.45); animation: pulse 0.65s ease-in-out infinite alternate;
+    #target.jitter {
+      background: #22c55e; box-shadow: 0 0 28px rgba(34,197,94,0.95);
+      animation: cat-jitter 0.14s ease-in-out infinite alternate;
     }
-    #recenter-hint {
-      position: fixed; left: 50%; top: calc(50% + 48px); transform: translateX(-50%);
-      color: #67e8f9; font-size: 15px; font-weight: 600; letter-spacing: 0.04em;
-      display: none; z-index: 6; pointer-events: none;
+    #target.eval-enter {
+      animation: eval-pop 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    @keyframes eval-pop {
+      0%   { opacity: 0; scale: 0.3; }
+      70%  { opacity: 1; scale: 1.35; }
+      100% { opacity: 1; scale: 1.0; }
+    }
+    @keyframes cat-jitter {
+      from { transform: translate(-2px, -1px) rotate(-6deg) scale(1.22); }
+      to   { transform: translate(2px, 1px) rotate(6deg) scale(1.28); }
     }
     #target.countdown {
       background: #38bdf8; box-shadow: 0 0 32px rgba(56,189,248,0.95);
@@ -48,6 +55,24 @@
     #gaze { position: fixed; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; background: rgba(239,68,68,0.85); pointer-events: none; display: none; z-index: 4; }
     button { background: #2563eb; color: #fff; border: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; margin-right: 6px; margin-top: 6px; }
     pre { white-space: pre-wrap; font-size: 11px; background: #000; padding: 8px; border-radius: 6px; max-height: 300px; overflow: auto; }
+  
+    #target.burst {
+      animation: cat-burst 0.35s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    @keyframes cat-burst {
+      0%   { opacity: 1; scale: 1.0; }
+      50%  { opacity: 0.9; scale: 1.9; }
+      100% { opacity: 0; scale: 2.5; }
+    }
+  
+    #target.hit {
+      animation: cat-hit 0.12s ease-out;
+    }
+    @keyframes cat-hit {
+      0%   { scale: 1.0; filter: brightness(1.0); }
+      40%  { scale: 0.78; filter: brightness(1.8); }
+      100% { scale: 1.05; filter: brightness(1.0); }
+    }
   </style>
 </head>
 <body>
@@ -62,7 +87,6 @@
     <pre id="report"></pre>
   </div>
   <div id="target">🐱</div>
-  <div id="recenter-hint">HOLD CENTER — RECENTERING...</div>
   <div id="gaze"></div>
 
   <script>
@@ -96,7 +120,6 @@
     const statusEl = document.getElementById('status');
     const liveEl = document.getElementById('live');
     const targetEl = document.getElementById('target');
-    const hintEl = document.getElementById('recenter-hint');
     const gazeEl = document.getElementById('gaze');
     const instEl = document.getElementById('instructions');
     const reportEl = document.getElementById('report');
@@ -105,6 +128,7 @@
     ws.onclose = () => statusEl.textContent = 'Disconnected';
     ws.onmessage = (ev) => {
       const d = JSON.parse(ev.data);
+      if (d.detected && typeof d.x_px === 'number') window._lastPred = d;
       if (!d.detected) {
         liveEl.textContent = 'No face detected';
         return;
@@ -199,7 +223,7 @@
         // Stare-to-lock pause at each edge/corner/center anchor
         setTargetPos(dest);
         recording = false;
-        targetEl.className = 'pause';
+        targetEl.className = 'jitter';
         await sleep(SETTLE_PAUSE_MS);
         recording = true;
         await sleep(PAUSE_MS - SETTLE_PAUSE_MS);
@@ -213,26 +237,32 @@
       });
       const calReport = await res.json();
 
-      // Clear 1.8s dynamic center recenter (0.8s settle + 1.0s capture)
-      const centerPt = pt(0.50, 0.50);
-      evalBuf = [];
-      startTime = performance.now();
+      // Dynamic stability-gated recenter: jitter at center until 20 frames have std < 35px, then burst
       mode = 'eval';
-      targetEl.className = 'recenter';
-      targetEl.style.display = 'flex';
-      targetEl.textContent = '◎';
-      hintEl.style.display = 'block';
-      setTargetPos(centerPt);
-      await sleep(1800);
-      targetEl.style.display = 'none';
-      hintEl.style.display = 'none';
-      mode = 'idle';
+      document.body.classList.add('calibrating');
+      gazeEl.style.display = 'none';
+      const centerPt = pt(0.50, 0.50);
 
-      let recReport = {};
-      if (evalBuf.length > 0) {
-        const recPayload = evalBuf.map(d => ({
-          pred_x_px: d.x_px ?? centerPt.x,
-          pred_y_px: d.y_px ?? centerPt.y,
+      let recRes = { locked: false, samples: [] };
+      try {
+        recRes = await runSpaceAttackRecenter(centerPt.x, centerPt.y, {
+          hitsRequired: 5,
+          samplesPerHit: 4,
+        });
+      } catch (err) {
+        console.error("Dynamic recenter failed:", err);
+      } finally {
+        mode = 'idle';
+        document.body.classList.remove('calibrating');
+        hudEl.classList.remove('hidden');
+        targetEl.style.display = 'none';
+      }
+
+      let recReport = null;
+      if (recRes.locked && recRes.samples && recRes.samples.length >= 8) {
+        const recPayload = recRes.samples.map((s) => ({
+          pred_x_px: centerPt.x + s.dx,
+          pred_y_px: centerPt.y + s.dy,
           target_x_px: centerPt.x,
           target_y_px: centerPt.y,
         }));
@@ -264,17 +294,43 @@
       document.body.classList.add('calibrating');
       hudEl.classList.add('hidden');
       await sleep(500);
-      nextEvalDot();
+      targetEl.className = '';
+      targetEl.textContent = '🐱';
+      targetEl.style.display = 'flex';
+      setTargetPos(pt(0.50, 0.50));
+      void targetEl.offsetWidth; // force reflow so animation always restarts
+      targetEl.className = 'eval-enter';
+      setTimeout(() => nextEvalDot(), 650);
     }
 
-    function nextEvalDot() {
+    async function nextEvalDot() {
       const dot = evalDots[evalIdx];
+      const prev = evalIdx > 0 ? evalDots[evalIdx - 1] : pt(0.50, 0.50);
+      mode = 'countdown'; // pause recording while the cat glides
+      targetEl.className = '';
+      targetEl.textContent = '🐱';
+      targetEl.style.display = 'flex';
+
+      await new Promise(resolve => {
+        const t0 = performance.now();
+        function step() {
+          const alpha = Math.min((performance.now() - t0) / GLIDE_MS, 1.0);
+          const ease = alpha < 0.5 ? 2 * alpha * alpha : 1 - Math.pow(-2 * alpha + 2, 2) / 2;
+          setTargetPos({
+            x: prev.x + (dot.x - prev.x) * ease,
+            y: prev.y + (dot.y - prev.y) * ease,
+          });
+          if (alpha < 1.0) requestAnimationFrame(step);
+          else resolve();
+        }
+        requestAnimationFrame(step);
+      });
+
+      // Now settled on dot: jitter cat while recording after EVAL_SETTLE_MS
       evalBuf = [];
       startTime = performance.now();
-      targetEl.className = 'pause';
-      targetEl.style.display = 'flex';
-      targetEl.textContent = '';
-      setTargetPos(dot);
+      mode = 'eval';
+      targetEl.className = 'jitter';
 
       setTimeout(async () => {
         if (evalBuf.length > 0) {
@@ -307,6 +363,167 @@
         }
       }, EVAL_STARE_MS);
     }
-  </script>
+  
+  async function runDynamicRecenter(cx, cy, { winSize = 20, maxStd = 35, timeoutMs = 6000 } = {}) {
+    targetEl.className = 'jitter';
+    targetEl.textContent = '🐱';
+    targetEl.style.display = 'flex';
+    setTargetPos({ x: cx, y: cy });
+
+    const buf = [];
+    const t0 = performance.now();
+    const settleMs = 1200; // let eyes + 1€ Filter finish moving from corner to center
+    let lastTs = null;
+    window._lastPred = null; // drop stale corner frame
+
+    return new Promise((resolve) => {
+      const check = () => {
+        const now = performance.now();
+        const p = window._lastPred;
+        if (
+          now - t0 >= settleMs &&
+          p &&
+          typeof p.x_px === 'number' &&
+          p !== lastTs
+        ) {
+          lastTs = p; // only count each new WS prediction once
+          buf.push({ dx: p.x_px - cx, dy: p.y_px - cy });
+          if (buf.length > winSize) buf.shift();
+        }
+
+        if (buf.length >= winSize) {
+          const mx = buf.reduce((s, v) => s + v.dx, 0) / buf.length;
+          const my = buf.reduce((s, v) => s + v.dy, 0) / buf.length;
+          const sx = Math.sqrt(buf.reduce((s, v) => s + (v.dx - mx) ** 2, 0) / buf.length);
+          const sy = Math.sqrt(buf.reduce((s, v) => s + (v.dy - my) ** 2, 0) / buf.length);
+          if (sx < maxStd && sy < maxStd && Math.abs(mx) < 220 && Math.abs(my) < 220) {
+            targetEl.className = 'burst';
+            setTimeout(() => {
+              targetEl.style.display = 'none';
+              resolve({ locked: true, stdX: sx, stdY: sy, samples: buf.slice() });
+            }, 350);
+            return;
+          }
+        }
+
+        if (now - t0 >= timeoutMs) {
+          targetEl.className = 'burst';
+          setTimeout(() => {
+            targetEl.style.display = 'none';
+            resolve({ locked: false, samples: buf.slice() });
+          }, 350);
+          return;
+        }
+        requestAnimationFrame(check);
+      };
+      requestAnimationFrame(check);
+    });
+  }
+
+
+  document.getElementById('recenterBtn')?.addEventListener('click', async () => {
+    const centerPt = pt(0.50, 0.50);
+    hudEl.classList.add('hidden');
+    document.body.classList.add('calibrating');
+    gazeEl.style.display = 'none';
+    mode = 'eval';
+
+    let recRes = { locked: false, samples: [] };
+    try {
+      recRes = await runDynamicRecenter(centerPt.x, centerPt.y, {
+        winSize: 20,
+        maxStd: 35,
+        timeoutMs: 6000,
+      });
+    } finally {
+      mode = 'idle';
+      document.body.classList.remove('calibrating');
+      hudEl.classList.remove('hidden');
+      targetEl.style.display = 'none';
+    }
+
+    if (recRes.locked && recRes.samples.length >= 8) {
+      const recPayload = recRes.samples.map((s) => ({
+        pred_x_px: centerPt.x + s.dx,
+        pred_y_px: centerPt.y + s.dy,
+        target_x_px: centerPt.x,
+        target_y_px: centerPt.y,
+      }));
+      const r2 = await fetch(`${API}/recenter`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(recPayload),
+      });
+      const recReport = await r2.json();
+      instEl.innerHTML = `Recentered! offset=(<b>${recReport.offset_x_px.toFixed(1)}</b>, <b>${recReport.offset_y_px.toFixed(1)}</b>) px. Now click <b>Run 5-Pt Test</b>.`;
+    } else {
+      instEl.innerHTML = `Recenter timed out (${recRes.samples?.length || 0} samples). Keep eyes steady on the center cat and try again.`;
+    }
+  });
+
+
+  async function runSpaceAttackRecenter(cx, cy, { hitsRequired = 5, samplesPerHit = 4 } = {}) {
+    document.activeElement?.blur(); // prevent Space from re-clicking Start Cat Calibration
+    mode = 'eval';
+    document.body.classList.add('calibrating');
+    hudEl.classList.add('hidden');
+    gazeEl.style.display = 'none';
+
+    targetEl.className = 'jitter';
+    targetEl.textContent = '🐱';
+    targetEl.style.display = 'flex';
+    setTargetPos({ x: cx, y: cy });
+
+    instEl.innerHTML = `Look at the cat &amp; hit <b>SPACE</b> (${hitsRequired}x) to burst it!`;
+
+    const samples = [];
+    let hits = 0;
+
+    return new Promise((resolve) => {
+      const onKey = (e) => {
+        if (e.code !== 'Space') return;
+        e.preventDefault();
+
+        // Hit recoil animation
+        targetEl.className = '';
+        void targetEl.offsetWidth;
+        targetEl.className = 'hit';
+
+        // Skip hit #1 as a warmup while eyes finish settling; record hits 2..5
+        const pred = window._lastPred;
+        if (hits >= 1 && pred && typeof pred.x_px === 'number') {
+          const dx = pred.x_px - cx;
+          const dy = pred.y_px - cy;
+          if (Math.abs(dx) < 350 && Math.abs(dy) < 350) {
+            for (let i = 0; i < samplesPerHit; i++) samples.push({ dx, dy });
+          }
+        }
+
+        if (hits >= hitsRequired) return; // swallow extra rapid Space taps during burst
+        hits += 1;
+        if (hits >= hitsRequired) {
+          targetEl.className = 'burst';
+          setTimeout(() => {
+            window.removeEventListener('keydown', onKey);
+            document.activeElement?.blur();
+            targetEl.style.display = 'none';
+            mode = 'idle';
+            document.body.classList.remove('calibrating');
+            hudEl.classList.remove('hidden');
+            resolve({ locked: samples.length >= 8, samples });
+          }, 350);
+        } else {
+          // Return to jitter between hits
+          setTimeout(() => {
+            if (hits < hitsRequired) targetEl.className = 'jitter';
+          }, 130);
+        }
+      };
+
+      window.addEventListener('keydown', onKey);
+    });
+  }
+
+</script>
 </body>
 </html>
