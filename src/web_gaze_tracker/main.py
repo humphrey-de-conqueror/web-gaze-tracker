@@ -1,3 +1,4 @@
+import threading
 import asyncio
 import math
 import time
@@ -86,6 +87,11 @@ def health() -> dict[str, Any]:
 
 
 @app.post("/calibrate")
+_state_lock = threading.Lock()
+_cal_gen = 0
+_active_ws = None
+
+
 def calibrate(samples: list[SamplePayload]) -> dict[str, Any]:
     global _is_calibrated, _train_mean_euclid, _offset_x, _offset_y
     _offset_x, _offset_y = 0.0, 0.0
@@ -106,7 +112,31 @@ def calibrate(samples: list[SamplePayload]) -> dict[str, Any]:
         )
         for s in samples
     ]
-    calibrate_v1(calibrator, dtos)
+    global calibrator, _cal_gen, _offset_x, _offset_y, _total_frames, _valid_frames
+    with _state_lock:
+        _cal_gen += 1
+        my_gen = _cal_gen
+        # Immediately invalidate stale recenter offsets and counters so A is dead
+        _offset_x = 0.0
+        _offset_y = 0.0
+        _total_frames = 0
+        _valid_frames = 0
+
+    if len(dtos) < 10:
+        return {"error": f"Only captured {len(dtos)} valid frames (need at least 10). Please keep your face visible during calibration."}
+
+    # Fit into a fresh isolated calibrator so a stale run A can never corrupt live state
+    candidate = type(calibrator)()
+    try:
+        calibrate_v1(candidate, dtos)
+    except ValueError as exc:
+        return {"error": str(exc)}
+
+    with _state_lock:
+        if my_gen != _cal_gen:
+            print(f"[calibrate] gen={my_gen} superseded by gen={_cal_gen}, discarding stale run")
+            return {"status": "superseded", "generation": my_gen}
+        calibrator = candidate
     _is_calibrated = True
 
     # Compute train-set Euclidean error for generalization gap check
@@ -188,8 +218,8 @@ def recenter(samples: list[RecenterPayload]) -> dict[str, Any]:
     # Re-enable recenter now that pure denormalized gaze has ~22px scatter on both axes
     if len(samples) >= 4:
         # Damped recenter (0.6x) + safe clamp prevents overshooting past zero
-        _offset_x = float(np.clip(raw_ox * 0.6, -120.0, 120.0))
-        _offset_y = float(np.clip(raw_oy * 0.6, -100.0, 100.0))
+        _offset_x = float(np.clip(raw_ox, -180.0, 180.0))
+        _offset_y = float(np.clip(raw_oy, -150.0, 150.0))
     print(f"[recenter] n={len(samples)} raw=({raw_ox:.1f}, {raw_oy:.1f}) clamped=({_offset_x:.1f}, {_offset_y:.1f})")
     return {"status": "recentered", "offset_x_px": _offset_x, "offset_y_px": _offset_y, "raw_offset_x_px": raw_ox, "raw_offset_y_px": raw_oy}
 
@@ -197,6 +227,13 @@ def recenter(samples: list[RecenterPayload]) -> dict[str, Any]:
 @app.websocket("/ws/gaze")
 async def gaze_stream(websocket: WebSocket) -> None:
     global _latest_features, _total_frames, _detected_frames
+    global _active_ws
+    if _active_ws is not None and _active_ws is not websocket:
+        try:
+            await _active_ws.close(code=4000, reason="Replaced by newer session")
+        except Exception:
+            pass
+    _active_ws = websocket
     await websocket.accept()
     try:
         while True:
