@@ -9,8 +9,16 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "fastapi[standard]>=0.168.3",
+    "gdown>=7.0.0",
+    "huggingface-hub>=2.8.0",
+    "l2cs",
+    "mediapipe>=1.5.0",
     "numpy>=2.5.5",
+    "opencv-python>=5.1.0.95",
+    "safetensors>=0.8.0",
     "scikit-learn>=1.10.0",
+    "torch>=2.6.0",
+    "torchvision>=0.21.0",
     "uvicorn>=0.58.0",
     "websockets>=17.4",
 ]
@@ -31,6 +39,7 @@ explicit = true
 torch = { index = "pytorch-cu124" }
 torchvision = { index = "pytorch-cu124" }
 torchaudio = { index = "pytorch-cu124" }
+l2cs = { git = "https://github.com/Ahmednull/L2CS-Net.git" }
 
 [dependency-groups]
 dev = [
