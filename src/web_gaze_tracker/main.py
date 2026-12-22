@@ -36,6 +36,8 @@ calibrator = PolyRidgeCalibrator(min_cutoff=1.0, beta=0.007)
 
 _is_calibrated = False
 _train_mean_euclid: float | None = None
+_offset_x: float = 0.0
+_offset_y: float = 0.0
 _latest_features: dict[str, float] | None = None
 _total_frames = 0
 _detected_frames = 0
@@ -48,6 +50,10 @@ class SamplePayload(BaseModel):
     head_pitch_deg: float
     head_roll_deg: float
     face_distance_cm: float
+    left_iris_dx: float = 0.0
+    left_iris_dy: float = 0.0
+    right_iris_dx: float = 0.0
+    right_iris_dy: float = 0.0
     target_x_px: float
     target_y_px: float
 
@@ -81,7 +87,8 @@ def health() -> dict[str, Any]:
 
 @app.post("/calibrate")
 def calibrate(samples: list[SamplePayload]) -> dict[str, Any]:
-    global _is_calibrated, _train_mean_euclid
+    global _is_calibrated, _train_mean_euclid, _offset_x, _offset_y
+    _offset_x, _offset_y = 0.0, 0.0
     dtos = [
         CalibrationSampleDTO(
             gaze_yaw_deg=s.gaze_yaw_deg,
@@ -92,6 +99,10 @@ def calibrate(samples: list[SamplePayload]) -> dict[str, Any]:
             face_distance_cm=s.face_distance_cm,
             target_x_px=s.target_x_px,
             target_y_px=s.target_y_px,
+            left_iris_dx=s.left_iris_dx,
+            left_iris_dy=s.left_iris_dy,
+            right_iris_dx=s.right_iris_dx,
+            right_iris_dy=s.right_iris_dy,
         )
         for s in samples
     ]
@@ -101,15 +112,18 @@ def calibrate(samples: list[SamplePayload]) -> dict[str, Any]:
     # Compute train-set Euclidean error for generalization gap check
     errs = []
     for i, s in enumerate(dtos):
-        p = map_to_screen_v1(
-            calibrator,
+        p = calibrator.map_to_screen(
             s.gaze_yaw_deg,
             s.gaze_pitch_deg,
             s.head_yaw_deg,
             s.head_pitch_deg,
             s.head_roll_deg,
             s.face_distance_cm,
-            timestamp_ms=float(i * 33),
+            float(i * 33),
+            s.left_iris_dx,
+            s.left_iris_dy,
+            s.right_iris_dx,
+            s.right_iris_dy,
         )
         errs.append(math.hypot(p.x_px - s.target_x_px, p.y_px - s.target_y_px))
     _train_mean_euclid = float(np.mean(errs))
@@ -151,6 +165,28 @@ def evaluate(samples: list[EvalSamplePayload], px_per_cm: float = 37.8, hit_radi
     }
 
 
+
+
+class RecenterPayload(BaseModel):
+    pred_x_px: float
+    pred_y_px: float
+    target_x_px: float
+    target_y_px: float
+
+
+@app.post("/recenter")
+def recenter(samples: list[RecenterPayload]) -> dict[str, Any]:
+    global _offset_x, _offset_y
+    if not samples:
+        return {"error": "No recenter samples provided"}
+    raw_ox = float(np.median([s.pred_x_px - s.target_x_px for s in samples]))
+    raw_oy = float(np.median([s.pred_y_px - s.target_y_px for s in samples]))
+    # Clamp to +-60 px so a single bad hold/blink can never corrupt the whole screen
+    _offset_x = float(np.clip(raw_ox, -60.0, 60.0))
+    _offset_y = float(np.clip(raw_oy, -60.0, 60.0))
+    return {"status": "recentered", "offset_x_px": _offset_x, "offset_y_px": _offset_y}
+
+
 @app.websocket("/ws/gaze")
 async def gaze_stream(websocket: WebSocket) -> None:
     global _latest_features, _total_frames, _detected_frames
@@ -184,10 +220,13 @@ async def gaze_stream(websocket: WebSocket) -> None:
                     "head_pitch_deg": frame.head_pose.pitch_deg,
                     "head_roll_deg": frame.head_pose.roll_deg,
                     "face_distance_cm": frame.head_pose.face_distance_cm,
+                    "left_iris_dx": frame.head_pose.left_iris_dx,
+                    "left_iris_dy": frame.head_pose.left_iris_dy,
+                    "right_iris_dx": frame.head_pose.right_iris_dx,
+                    "right_iris_dy": frame.head_pose.right_iris_dy,
                 }
                 if _is_calibrated:
-                    point = map_to_screen_v1(
-                        calibrator,
+                    point = calibrator.map_to_screen(
                         angle.yaw_deg,
                         angle.pitch_deg,
                         frame.head_pose.yaw_deg,
@@ -195,8 +234,15 @@ async def gaze_stream(websocket: WebSocket) -> None:
                         frame.head_pose.roll_deg,
                         frame.head_pose.face_distance_cm,
                         frame.timestamp_ms,
+                        frame.head_pose.left_iris_dx,
+                        frame.head_pose.left_iris_dy,
+                        frame.head_pose.right_iris_dx,
+                        frame.head_pose.right_iris_dy,
                     )
-                    payload.update(asdict(point))
+                    pt_dict = asdict(point)
+                    pt_dict["x_px"] -= _offset_x
+                    pt_dict["y_px"] -= _offset_y
+                    payload.update(pt_dict)
                 _latest_features = payload
                 await websocket.send_json(payload)
             else:

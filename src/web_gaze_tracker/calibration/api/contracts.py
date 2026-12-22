@@ -12,6 +12,10 @@ class CalibrationSampleDTO:
     face_distance_cm: float
     target_x_px: float
     target_y_px: float
+    left_iris_dx: float = 0.0
+    left_iris_dy: float = 0.0
+    right_iris_dx: float = 0.0
+    right_iris_dy: float = 0.0
 
 
 @dataclass(frozen=True)

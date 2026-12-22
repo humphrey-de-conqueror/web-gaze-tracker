@@ -8,6 +8,10 @@ class HeadPoseDTO:
     pitch_deg: float
     roll_deg: float
     face_distance_cm: float
+    left_iris_dx: float = 0.0
+    left_iris_dy: float = 0.0
+    right_iris_dx: float = 0.0
+    right_iris_dy: float = 0.0
 
 
 @dataclass(frozen=True)

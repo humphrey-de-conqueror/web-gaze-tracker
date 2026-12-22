@@ -87,6 +87,18 @@ class MediaPipeFrameCapturer:
             np.degrees(np.arctan2((right_eye.y - left_eye.y) * h, (right_eye.x - left_eye.x) * w))
         )
 
+        # 3. Normalized iris-center offsets (sub-pixel eye geometry)
+        def _iris_offset(iris_idx, outer_idx, inner_idx, top_idx, bot_idx):
+            iris = lm[iris_idx]
+            cx = (lm[outer_idx].x + lm[inner_idx].x) / 2.0
+            cy = (lm[top_idx].y + lm[bot_idx].y) / 2.0
+            ew = max(abs(lm[inner_idx].x - lm[outer_idx].x), 1e-5)
+            eh = max(abs(lm[bot_idx].y - lm[top_idx].y), 1e-5)
+            return float((iris.x - cx) / ew), float((iris.y - cy) / eh)
+
+        l_dx, l_dy = _iris_offset(468, 33, 133, 159, 145)
+        r_dx, r_dy = _iris_offset(473, 362, 263, 386, 374)
+
         return FrameCaptureDTO(
             timestamp_ms=time.time() * 1000.0,
             head_pose=HeadPoseDTO(
@@ -94,6 +106,10 @@ class MediaPipeFrameCapturer:
                 pitch_deg=pitch_deg,
                 roll_deg=roll_deg,
                 face_distance_cm=face_distance_cm,
+                left_iris_dx=l_dx,
+                left_iris_dy=l_dy,
+                right_iris_dx=r_dx,
+                right_iris_dy=r_dy,
             ),
             face_crop=EyeCropDTO(
                 width=self._crop_size,

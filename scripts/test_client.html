@@ -2,20 +2,48 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Web Gaze Tracker — 9-Pt Stare-to-Pop</title>
+  <title>Web Gaze Tracker — Slow Hybrid Cat Calibration</title>
   <style>
+    body.calibrating, body.calibrating * { cursor: none !important; }
     body { margin: 0; background: #111; color: #eee; font-family: system-ui, sans-serif; overflow: hidden; }
-    #hud { position: fixed; top: 12px; left: 12px; z-index: 10; background: rgba(0,0,0,0.78); padding: 12px 16px; border-radius: 8px; max-width: 380px; font-size: 13px; line-height: 1.45; }
-    #target {
-      position: fixed; width: 32px; height: 32px; margin: -16px 0 0 -16px;
-      border-radius: 50%; background: #22c55e; border: 3px solid #fff;
-      display: none; z-index: 5; transition: transform 0.15s ease, opacity 0.2s ease;
+    #hud {
+      position: fixed; top: 12px; left: 12px; z-index: 10;
+      background: rgba(0,0,0,0.82); padding: 12px 16px; border-radius: 8px;
+      max-width: 390px; font-size: 13px; line-height: 1.45;
+      opacity: 1; transform: translateY(0) scale(1);
+      transition: opacity 0.45s ease, transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: auto;
     }
-    #target.jitter { animation: jitter 0.22s infinite alternate; background: #f59e0b; }
-    #target.burst { transform: scale(2.2); opacity: 0; background: #38bdf8; }
-    @keyframes jitter {
-      from { transform: translate(-2px, -1px) scale(0.94); }
-      to   { transform: translate(2px, 1px) scale(1.08); }
+    #hud.hidden {
+      opacity: 0;
+      transform: translateY(-24px) scale(0.96);
+      pointer-events: none;
+    }
+    #target {
+      position: fixed; width: 44px; height: 44px; margin: -22px 0 0 -22px;
+      border-radius: 50%; background: #f59e0b; border: 3px solid #fff;
+      box-shadow: 0 0 20px rgba(245,158,11,0.9);
+      display: none; z-index: 5; align-items: center; justify-content: center;
+      font-size: 22px; font-weight: 700; color: #111;
+      transition: transform 0.25s ease, background 0.25s ease, box-shadow 0.25s ease;
+    }
+    #target.pause { background: #22c55e; box-shadow: 0 0 24px rgba(34,197,94,0.95); transform: scale(1.18); }
+    #target.recenter {
+      background: #06b6d4; box-shadow: 0 0 36px rgba(6,182,212,1);
+      transform: scale(1.45); animation: pulse 0.65s ease-in-out infinite alternate;
+    }
+    #recenter-hint {
+      position: fixed; left: 50%; top: calc(50% + 48px); transform: translateX(-50%);
+      color: #67e8f9; font-size: 15px; font-weight: 600; letter-spacing: 0.04em;
+      display: none; z-index: 6; pointer-events: none;
+    }
+    #target.countdown {
+      background: #38bdf8; box-shadow: 0 0 32px rgba(56,189,248,0.95);
+      transform: scale(1.4); animation: pulse 0.9s ease-in-out infinite alternate;
+    }
+    @keyframes pulse {
+      from { transform: scale(1.25); box-shadow: 0 0 20px rgba(56,189,248,0.7); }
+      to   { transform: scale(1.55); box-shadow: 0 0 40px rgba(56,189,248,1); }
     }
     #gaze { position: fixed; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; background: rgba(239,68,68,0.85); pointer-events: none; display: none; z-index: 4; }
     button { background: #2563eb; color: #fff; border: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; margin-right: 6px; margin-top: 6px; }
@@ -26,33 +54,49 @@
   <div id="hud">
     <div><strong>Status:</strong> <span id="status">Connecting...</span></div>
     <div id="live">Latency: -- ms | Yaw/Pitch: --</div>
-    <div id="instructions">Click <b>Start Calibration</b> and stare at each dot (~2s) until it pops.</div>
+    <div id="instructions">Click <b>Start Cat Calibration</b>. The panel will hide, a 3-2-1 countdown will appear top-left, then follow the cat slowly.</div>
     <div>
-      <button onclick="startCalib()">Start Calibration</button>
+      <button onclick="startHybridCat()">Start Cat Calibration</button>
       <button onclick="startEval()">Run 5-Pt Test</button>
     </div>
     <pre id="report"></pre>
   </div>
-  <div id="target"></div>
+  <div id="target">🐱</div>
+  <div id="recenter-hint">HOLD CENTER — RECENTERING...</div>
   <div id="gaze"></div>
 
   <script>
     const API = 'http://127.0.0.1:8000';
     const ws = new WebSocket('ws://127.0.0.1:8000/ws/gaze');
-    const STARE_MS = 2000;
-    const SETTLE_MS = 800; // ignore first 0.5s while eyes travel to the dot
 
-    let mode = 'idle'; // idle | calib | eval
-    let capturing = false;
-    let dotStartTime = 0;
-    let buf = [];
-    let dots = [];
-    let idx = 0;
+    // Waypoints around screen edges/corners + center (fractions of viewport)
+    // Serpentine 4x4 grid (fast, zero jarring jumps)
+    const WAYPOINTS = [
+      [0.08, 0.10], [0.36, 0.10], [0.64, 0.10], [0.92, 0.10],
+      [0.92, 0.36], [0.64, 0.36], [0.36, 0.36], [0.08, 0.36],
+      [0.08, 0.64], [0.36, 0.64], [0.64, 0.64], [0.92, 0.64],
+      [0.92, 0.90], [0.64, 0.90], [0.36, 0.90], [0.08, 0.90],
+    ];
+    const GLIDE_MS = 650;        // snappy, smooth glide between adjacent stops
+    const PAUSE_MS = 750;        // brief stare-to-lock pause at each anchor
+    const SETTLE_PAUSE_MS = 220; // ignore first 220ms upon arrival
+    const EVAL_STARE_MS = 2000;
+    const EVAL_SETTLE_MS = 800;
+
+    let mode = 'idle'; // idle | countdown | calib | eval
+    let curTarget = { x: 0, y: 0 };
+    let recording = false;
+    let startTime = 0;
     let collected = [];
+    let evalBuf = [];
+    let evalDots = [];
+    let evalIdx = 0;
 
+    const hudEl = document.getElementById('hud');
     const statusEl = document.getElementById('status');
     const liveEl = document.getElementById('live');
     const targetEl = document.getElementById('target');
+    const hintEl = document.getElementById('recenter-hint');
     const gazeEl = document.getElementById('gaze');
     const instEl = document.getElementById('instructions');
     const reportEl = document.getElementById('report');
@@ -66,15 +110,144 @@
         return;
       }
       liveEl.textContent = `Latency: ${d.latency_ms} ms | Yaw: ${d.gaze_yaw_deg.toFixed(1)}° Pitch: ${d.gaze_pitch_deg.toFixed(1)}°`;
-      if (d.calibrated && d.x_px !== undefined) {
+      if (mode === 'idle' && d.calibrated && d.x_px !== undefined) {
         gazeEl.style.display = 'block';
         gazeEl.style.left = d.x_px + 'px';
         gazeEl.style.top = d.y_px + 'px';
+      } else {
+        gazeEl.style.display = 'none';
       }
-      if (capturing && (performance.now() - dotStartTime) >= SETTLE_MS) {
-        buf.push(d);
+
+      if (mode === 'calib' && recording) {
+        collected.push({
+          gaze_yaw_deg: d.gaze_yaw_deg,
+          gaze_pitch_deg: d.gaze_pitch_deg,
+          head_yaw_deg: d.head_yaw_deg,
+          head_pitch_deg: d.head_pitch_deg,
+          head_roll_deg: d.head_roll_deg,
+          face_distance_cm: d.face_distance_cm,
+          left_iris_dx: d.left_iris_dx ?? 0,
+          left_iris_dy: d.left_iris_dy ?? 0,
+          right_iris_dx: d.right_iris_dx ?? 0,
+          right_iris_dy: d.right_iris_dy ?? 0,
+          target_x_px: curTarget.x,
+          target_y_px: curTarget.y,
+        });
+      } else if (mode === 'eval' && (performance.now() - startTime) >= EVAL_SETTLE_MS) {
+        evalBuf.push(d);
       }
     };
+
+    function pt(fx, fy) {
+      return { x: Math.round(window.innerWidth * fx), y: Math.round(window.innerHeight * fy) };
+    }
+
+    function setTargetPos(p) {
+      curTarget = p;
+      targetEl.style.left = p.x + 'px';
+      targetEl.style.top = p.y + 'px';
+    }
+
+    function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+
+    async function startHybridCat() {
+      if (mode !== 'idle') return;
+      collected = [];
+      mode = 'countdown';
+      gazeEl.style.display = 'none';
+
+      // Smoothly hide panel before starting
+      document.body.classList.add('calibrating');
+      hudEl.classList.add('hidden');
+      await sleep(550);
+
+      // Slow entrance countdown at starting top-left corner
+      setTargetPos(pt(WAYPOINTS[0][0], WAYPOINTS[0][1]));
+      targetEl.style.display = 'flex';
+      targetEl.className = 'countdown';
+      for (const n of ['3', '2', '1']) {
+        targetEl.textContent = n;
+        await sleep(950);
+      }
+
+      mode = 'calib';
+      targetEl.textContent = '🐱';
+
+      for (let i = 0; i < WAYPOINTS.length; i++) {
+        const dest = pt(WAYPOINTS[i][0], WAYPOINTS[i][1]);
+
+        if (i > 0) {
+          const src = pt(WAYPOINTS[i - 1][0], WAYPOINTS[i - 1][1]);
+          targetEl.className = '';
+          recording = false;
+          const t0 = performance.now();
+          await new Promise(resolve => {
+            function step() {
+              const alpha = Math.min((performance.now() - t0) / GLIDE_MS, 1.0);
+              const ease = alpha < 0.5 ? 2 * alpha * alpha : 1 - Math.pow(-2 * alpha + 2, 2) / 2;
+              setTargetPos({
+                x: src.x + (dest.x - src.x) * ease,
+                y: src.y + (dest.y - src.y) * ease,
+              });
+              if (alpha < 1.0) requestAnimationFrame(step);
+              else resolve();
+            }
+            requestAnimationFrame(step);
+          });
+        }
+
+        // Stare-to-lock pause at each edge/corner/center anchor
+        setTargetPos(dest);
+        recording = false;
+        targetEl.className = 'pause';
+        await sleep(SETTLE_PAUSE_MS);
+        recording = true;
+        await sleep(PAUSE_MS - SETTLE_PAUSE_MS);
+        recording = false;
+      }
+
+      mode = 'idle';
+      targetEl.style.display = 'none';
+      const res = await fetch(`${API}/calibrate`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(collected),
+      });
+      const calReport = await res.json();
+
+      // Clear 1.8s dynamic center recenter (0.8s settle + 1.0s capture)
+      const centerPt = pt(0.50, 0.50);
+      evalBuf = [];
+      startTime = performance.now();
+      mode = 'eval';
+      targetEl.className = 'recenter';
+      targetEl.style.display = 'flex';
+      targetEl.textContent = '◎';
+      hintEl.style.display = 'block';
+      setTargetPos(centerPt);
+      await sleep(1800);
+      targetEl.style.display = 'none';
+      hintEl.style.display = 'none';
+      mode = 'idle';
+
+      let recReport = {};
+      if (evalBuf.length > 0) {
+        const recPayload = evalBuf.map(d => ({
+          pred_x_px: d.x_px ?? centerPt.x,
+          pred_y_px: d.y_px ?? centerPt.y,
+          target_x_px: centerPt.x,
+          target_y_px: centerPt.y,
+        }));
+        const r2 = await fetch(`${API}/recenter`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(recPayload),
+        });
+        recReport = await r2.json();
+      }
+
+      reportEl.textContent = JSON.stringify({ calibrate: calReport, recenter: recReport }, null, 2);
+      instEl.innerHTML = `Calibrated on <b>${collected.length}</b> frames + auto-recentered! Now click <b>Run 5-Pt Test</b>.`;
+      // Smoothly bring panel back
+      document.body.classList.remove('calibrating');
+      hudEl.classList.remove('hidden');
+    }
 
     function median(arr, key) {
       const vals = arr.map(item => item[key] ?? 0).sort((a, b) => a - b);
@@ -82,97 +255,57 @@
       return vals.length % 2 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2;
     }
 
-    function gridDots(coords) {
-      return coords.map(([fx, fy]) => ({
-        x: Math.round(window.innerWidth * fx),
-        y: Math.round(window.innerHeight * fy),
-      }));
-    }
-
-    function startDot() {
-      const dot = dots[idx];
-      buf = [];
-      targetEl.className = '';
-      targetEl.style.display = 'block';
-      targetEl.style.left = dot.x + 'px';
-      targetEl.style.top = dot.y + 'px';
-      requestAnimationFrame(() => targetEl.classList.add('jitter'));
-
-      dotStartTime = performance.now();
-      capturing = true;
-      instEl.innerHTML = `${mode === 'calib' ? 'Calibration' : 'Evaluation'}: stare at dot <b>${idx + 1}/${dots.length}</b>...`;
-
-      setTimeout(async () => {
-        capturing = false;
-        targetEl.classList.remove('jitter');
-        targetEl.classList.add('burst');
-        await commitDot();
-      }, STARE_MS);
-    }
-
-    function startCalib() {
-      mode = 'calib';
-      collected = [];
-      idx = 0;
-      dots = gridDots([
-        [0.1,0.1],[0.5,0.1],[0.9,0.1],
-        [0.1,0.5],[0.5,0.5],[0.9,0.5],
-        [0.1,0.9],[0.5,0.9],[0.9,0.9],
-      ]);
-      startDot();
-    }
-
-    function startEval() {
+    async function startEval() {
+      if (mode !== 'idle') return;
       mode = 'eval';
       collected = [];
-      idx = 0;
-      dots = gridDots([[0.25,0.25],[0.75,0.25],[0.5,0.5],[0.25,0.75],[0.75,0.75]]);
-      startDot();
+      evalIdx = 0;
+      evalDots = [[0.25,0.25],[0.75,0.25],[0.5,0.5],[0.25,0.75],[0.75,0.75]].map(([fx, fy]) => pt(fx, fy));
+      document.body.classList.add('calibrating');
+      hudEl.classList.add('hidden');
+      await sleep(500);
+      nextEvalDot();
     }
 
-    async function commitDot() {
-      const dot = dots[idx];
-      if (buf.length > 0) {
-        const sample = {
-          gaze_yaw_deg: median(buf, 'gaze_yaw_deg'),
-          gaze_pitch_deg: median(buf, 'gaze_pitch_deg'),
-          head_yaw_deg: median(buf, 'head_yaw_deg'),
-          head_pitch_deg: median(buf, 'head_pitch_deg'),
-          head_roll_deg: median(buf, 'head_roll_deg'),
-          face_distance_cm: median(buf, 'face_distance_cm'),
-          target_x_px: dot.x,
-          target_y_px: dot.y,
-        };
-        if (mode === 'eval') {
-          sample.pred_x_px = median(buf, 'x_px');
-          sample.pred_y_px = median(buf, 'y_px');
-        }
-        collected.push(sample);
-      }
-      idx++;
-
-      if (idx < dots.length) {
-        setTimeout(startDot, 300);
-        return;
-      }
+    function nextEvalDot() {
+      const dot = evalDots[evalIdx];
+      evalBuf = [];
+      startTime = performance.now();
+      targetEl.className = 'pause';
+      targetEl.style.display = 'flex';
+      targetEl.textContent = '';
+      setTargetPos(dot);
 
       setTimeout(async () => {
-        targetEl.style.display = 'none';
-        if (mode === 'calib') {
-          const res = await fetch(`${API}/calibrate`, {
-            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(collected),
+        if (evalBuf.length > 0) {
+          collected.push({
+            gaze_yaw_deg: median(evalBuf, 'gaze_yaw_deg'),
+            gaze_pitch_deg: median(evalBuf, 'gaze_pitch_deg'),
+            head_yaw_deg: median(evalBuf, 'head_yaw_deg'),
+            head_pitch_deg: median(evalBuf, 'head_pitch_deg'),
+            head_roll_deg: median(evalBuf, 'head_roll_deg'),
+            face_distance_cm: median(evalBuf, 'face_distance_cm'),
+            target_x_px: dot.x,
+            target_y_px: dot.y,
+            pred_x_px: median(evalBuf, 'x_px'),
+            pred_y_px: median(evalBuf, 'y_px'),
           });
-          reportEl.textContent = JSON.stringify(await res.json(), null, 2);
-          instEl.innerHTML = 'Calibrated (auto-tuned alpha)! Now click <b>Run 5-Pt Test</b>.';
+        }
+        evalIdx++;
+        if (evalIdx < evalDots.length) {
+          nextEvalDot();
         } else {
+          mode = 'idle';
+          targetEl.style.display = 'none';
           const res = await fetch(`${API}/evaluate`, {
             method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(collected),
           });
           reportEl.textContent = JSON.stringify(await res.json(), null, 2);
           instEl.innerHTML = 'Done! Check your Euclidean mean/median/P95 error below.';
+          document.body.classList.remove('calibrating');
+      hudEl.classList.remove('hidden');
         }
-        mode = 'idle';
-      }, 250);
+      }, EVAL_STARE_MS);
     }
   </script>
 </body>
