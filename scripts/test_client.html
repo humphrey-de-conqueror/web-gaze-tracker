@@ -531,6 +531,19 @@
 
     const samples = [];
     let hits = 0;
+    let lastPredRef = null;
+    let sampleTimer = null;
+
+    const recordSample = () => {
+      const pred = window._lastPred;
+      if (!pred || pred === lastPredRef || typeof pred.x_px !== 'number') return;
+      lastPredRef = pred;
+      const dx = pred.x_px - cx;
+      const dy = pred.y_px - cy;
+      if (Math.abs(dx) < 350 && Math.abs(dy) < 350) {
+        samples.push({ dx, dy });
+      }
+    };
 
     return new Promise((resolve) => {
       const onKey = (e) => {
@@ -542,19 +555,21 @@
         void targetEl.offsetWidth;
         targetEl.className = 'hit';
 
-        // Skip hit #1 as a warmup while eyes finish settling; record hits 2..5
-        const pred = window._lastPred;
-        if (hits >= 1 && pred && typeof pred.x_px === 'number') {
-          const dx = pred.x_px - cx;
-          const dy = pred.y_px - cy;
-          if (Math.abs(dx) < 350 && Math.abs(dy) < 350) {
-            samples.push({ dx, dy });
-          }
-        }
-
         if (hits >= hitsRequired) return; // swallow extra rapid Space taps during burst
         hits += 1;
+
+        // Start continuous sampling after warmup hit #1 until the burst finishes
+        if (hits === 1 && !sampleTimer) {
+          sampleTimer = setInterval(recordSample, 40);
+        } else if (hits >= 2) {
+          recordSample();
+        }
+
         if (hits >= hitsRequired) {
+          if (sampleTimer) {
+            clearInterval(sampleTimer);
+            sampleTimer = null;
+          }
           targetEl.className = 'burst';
           setTimeout(() => {
             window.removeEventListener('keydown', onKey);
