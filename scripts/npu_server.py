@@ -36,12 +36,13 @@ else:
     print(f"[npu_server] Model not found at {MODEL_PATH} (running in health-check mode)")
 
 
-def _softmax_to_deg(logits: np.ndarray) -> float:
+def _softmax_to_deg_and_conf(logits: np.ndarray) -> tuple[float, float]:
     x = logits.reshape(-1).astype(np.float32)
     x = x - np.max(x)
     probs = np.exp(x)
     probs /= np.sum(probs)
-    return float(np.sum(probs * _IDX_TENSOR) * 4.0 - 180.0)
+    deg = float(np.sum(probs * _IDX_TENSOR) * 4.0 - 180.0)
+    return deg, float(np.max(probs))
 
 
 @app.get("/health")
@@ -70,13 +71,14 @@ async def predict(file: UploadFile = File(...)) -> dict[str, Any]:
     latency_ms = (time.perf_counter() - t0) * 1000.0
 
     outputs = [np.asarray(v) for v in out.values()]
-    # L2CS.forward returns (gaze_pitch, gaze_yaw) or (gaze_yaw, gaze_pitch)
-    yaw_deg = _softmax_to_deg(outputs[0])
-    pitch_deg = _softmax_to_deg(outputs[1])
+    # L2CS.forward returns (pre_yaw_gaze, pre_pitch_gaze)
+    yaw_deg, yaw_conf = _softmax_to_deg_and_conf(outputs[0])
+    pitch_deg, pitch_conf = _softmax_to_deg_and_conf(outputs[1])
 
     return {
         "device": active_device,
         "yaw_deg": round(yaw_deg, 3),
         "pitch_deg": round(pitch_deg, 3),
+        "confidence": round(min(yaw_conf, pitch_conf), 4),
         "latency_ms": round(latency_ms, 2),
     }

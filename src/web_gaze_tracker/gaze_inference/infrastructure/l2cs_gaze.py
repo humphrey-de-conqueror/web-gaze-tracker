@@ -35,7 +35,7 @@ class L2CSGazePredictor:
         img = self._transform(arr).unsqueeze(0).to(self._device)
 
         with torch.no_grad():
-            gaze_pitch, gaze_yaw = self._model(img)
+            gaze_yaw, gaze_pitch = self._model(img)
             pitch_prob = self._softmax(gaze_pitch)
             yaw_prob = self._softmax(gaze_yaw)
 
