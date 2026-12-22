@@ -259,7 +259,7 @@
       }
 
       let recReport = null;
-      if (recRes.locked && recRes.samples && recRes.samples.length >= 8) {
+      if (recRes.locked && recRes.samples && recRes.samples.length >= 4) {
         const recPayload = recRes.samples.map((s) => ({
           pred_x_px: centerPt.x + s.dx,
           pred_y_px: centerPt.y + s.dy,
@@ -442,7 +442,7 @@
       targetEl.style.display = 'none';
     }
 
-    if (recRes.locked && recRes.samples.length >= 8) {
+    if (recRes.locked && recRes.samples.length >= 4) {
       const recPayload = recRes.samples.map((s) => ({
         pred_x_px: centerPt.x + s.dx,
         pred_y_px: centerPt.y + s.dy,
@@ -495,7 +495,7 @@
           const dx = pred.x_px - cx;
           const dy = pred.y_px - cy;
           if (Math.abs(dx) < 350 && Math.abs(dy) < 350) {
-            for (let i = 0; i < samplesPerHit; i++) samples.push({ dx, dy });
+            samples.push({ dx, dy });
           }
         }
 
@@ -510,7 +510,7 @@
             mode = 'idle';
             document.body.classList.remove('calibrating');
             hudEl.classList.remove('hidden');
-            resolve({ locked: samples.length >= 8, samples });
+            resolve({ locked: samples.length >= 4, samples });
           }, 350);
         } else {
           // Return to jitter between hits

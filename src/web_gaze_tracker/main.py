@@ -183,7 +183,7 @@ def recenter(samples: list[RecenterPayload]) -> dict[str, Any]:
     raw_oy = float(np.median([s.pred_y_px - s.target_y_px for s in samples]))
     # Clamp to +-60 px so a single bad hold/blink can never corrupt the whole screen
     # Re-enable recenter now that pure denormalized gaze has ~22px scatter on both axes
-    if len(samples) >= 8:
+    if len(samples) >= 4:
         # Damped recenter (0.6x) + safe clamp prevents overshooting past zero
         _offset_x = float(np.clip(raw_ox * 0.6, -120.0, 120.0))
         _offset_y = float(np.clip(raw_oy * 0.6, -100.0, 100.0))
