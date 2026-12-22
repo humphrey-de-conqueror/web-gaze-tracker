@@ -16,7 +16,7 @@ class PolyRidgeCalibrator:
 
     def __init__(
         self,
-        alphas: Sequence[float] = (0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0),
+        alphas: Sequence[float] = (0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 200.0),
         min_cutoff: float = 1.0,
         beta: float = 0.007,
     ) -> None:
@@ -60,8 +60,8 @@ class PolyRidgeCalibrator:
         # Axis-coupled geometry compensation:
         # X uses gaze_poly + yaw + roll + distance
         # Y uses gaze_poly + pitch + roll + distance
-        X_x = np.column_stack([gaze_poly, d_hy, d_hr * 0.5, d_dist * 0.5])
-        X_y = np.column_stack([gaze_poly, d_hp, d_hr * 0.5, d_dist * 0.5])
+        X_x = np.column_stack([gaze_poly, d_hy])
+        X_y = np.column_stack([gaze_poly])
         return X_x, X_y
 
     def _select_alpha(self, X: np.ndarray, y: np.ndarray, groups: np.ndarray) -> float:

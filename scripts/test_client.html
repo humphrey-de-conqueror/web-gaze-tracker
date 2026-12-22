@@ -100,7 +100,7 @@
 </style>
 </head>
 <body>
-<div id="recenter-hint">Hit Space to attack when it turns orange!</div>
+<div id="recenter-hint">Hit Space to attack when it turns green!</div>
   <div id="hud">
     <div><strong>Status:</strong> <span id="status">Connecting...</span></div>
     <div id="live">Latency: -- ms | Yaw/Pitch: --</div>
@@ -255,8 +255,9 @@
         recording = false;
       }
 
-      mode = 'idle';
+      mode = 'recenter_glide';
       targetEl.className = '';
+      if (typeof gazeEl !== 'undefined' && gazeEl) gazeEl.style.display = 'none';
       const centerPt = pt(0.50, 0.50);
       const hintEl = document.getElementById('recenter-hint');
       // Start calibration request while keeping the cat visible at dot 16
@@ -287,6 +288,7 @@
       const [calReport] = await Promise.all([calPromise, sleep(3100)]);
       targetEl.classList.remove('cat-glide-transition');
       if (hintEl) hintEl.classList.remove('cat-glide-transition');
+      if (mode === 'recenter_glide') mode = 'idle';
 
       // Dynamic stability-gated recenter: Space-to-attack at center
       mode = 'eval';
@@ -297,7 +299,7 @@
       try {
         recRes = await runSpaceAttackRecenter(centerPt.x, centerPt.y, {
           hitsRequired: 5,
-          samplesPerHit: 4,
+          samplesPerHit: 12,
         });
       } catch (err) {
         console.error("Dynamic recenter failed:", err);
@@ -597,6 +599,11 @@
 <script>
   document.addEventListener('keydown', (e) => {
     if (e.code === 'Space') {
+      // Prevent Space from re-clicking a focused HUD button (e.g., Start Cat Calibration)
+      if (document.activeElement && document.activeElement.tagName === 'BUTTON') {
+        document.activeElement.blur();
+      }
+      e.preventDefault();
       const hint = document.getElementById('recenter-hint');
       if (hint && hint.style.display !== 'none') {
         hint.style.display = 'none';

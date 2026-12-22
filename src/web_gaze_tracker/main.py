@@ -225,10 +225,10 @@ def recenter(samples: list[RecenterPayload]) -> dict[str, Any]:
     # Re-enable recenter now that pure denormalized gaze has ~22px scatter on both axes
     if os.getenv("DISABLE_RECENTER") == "1":
         _offset_x, _offset_y = 0.0, 0.0
-    elif len(samples) >= 4:
-        # Damped recenter (0.6x) + tight +-60 px clamp prevents overshooting
-        _offset_x = float(np.clip(0.6 * raw_ox, -60.0, 60.0))
-        _offset_y = float(np.clip(0.6 * raw_oy, -60.0, 60.0))
+    elif len(samples) >= 8:
+        # Stronger damping (0.8x) + wider +-200 px clamp now that recenter collects more frames
+        _offset_x = float(np.clip(0.8 * raw_ox, -200.0, 200.0))
+        _offset_y = float(np.clip(0.8 * raw_oy, -200.0, 200.0))
     print(f"[recenter] n={len(samples)} raw=({raw_ox:.1f}, {raw_oy:.1f}) clamped=({_offset_x:.1f}, {_offset_y:.1f})")
     return {"status": "recentered", "offset_x_px": _offset_x, "offset_y_px": _offset_y, "raw_offset_x_px": raw_ox, "raw_offset_y_px": raw_oy}
 
