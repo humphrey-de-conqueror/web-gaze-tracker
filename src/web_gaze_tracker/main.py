@@ -1,4 +1,10 @@
 import threading
+
+_state_lock = threading.Lock()
+_cal_gen = 0
+_active_ws = None
+
+
 import asyncio
 import math
 import time
@@ -87,12 +93,8 @@ def health() -> dict[str, Any]:
 
 
 @app.post("/calibrate")
-_state_lock = threading.Lock()
-_cal_gen = 0
-_active_ws = None
-
-
 def calibrate(samples: list[SamplePayload]) -> dict[str, Any]:
+    global calibrator, _cal_gen, _offset_x, _offset_y, _total_frames, _valid_frames
     global _is_calibrated, _train_mean_euclid, _offset_x, _offset_y
     _offset_x, _offset_y = 0.0, 0.0
     dtos = [
@@ -112,7 +114,6 @@ def calibrate(samples: list[SamplePayload]) -> dict[str, Any]:
         )
         for s in samples
     ]
-    global calibrator, _cal_gen, _offset_x, _offset_y, _total_frames, _valid_frames
     with _state_lock:
         _cal_gen += 1
         my_gen = _cal_gen
