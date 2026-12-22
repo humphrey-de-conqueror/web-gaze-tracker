@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Web Gaze Tracker — Standalone Test Client</title>
+  <style>
+    body { margin: 0; background: #111; color: #eee; font-family: system-ui, sans-serif; overflow: hidden; }
+    #hud { position: fixed; top: 12px; left: 12px; z-index: 10; background: rgba(0,0,0,0.75); padding: 12px 16px; border-radius: 8px; max-width: 360px; font-size: 13px; line-height: 1.45; }
+    #target { position: fixed; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%; background: #22c55e; border: 3px solid #fff; display: none; z-index: 5; }
+    #gaze { position: fixed; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; background: rgba(239,68,68,0.85); pointer-events: none; display: none; z-index: 4; }
+    button { background: #2563eb; color: #fff; border: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; margin-right: 6px; margin-top: 6px; }
+    pre { white-space: pre-wrap; font-size: 11px; background: #000; padding: 8px; border-radius: 6px; max-height: 280px; overflow: auto; }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div><strong>Status:</strong> <span id="status">Connecting...</span></div>
+    <div id="live">Latency: -- ms | Yaw/Pitch: --</div>
+    <div id="instructions">Click <b>Start 9-Pt Calibration</b>, look at each green dot, and press <b>SPACE</b>.</div>
+    <div>
+      <button onclick="startCalib()">Start 9-Pt Calibration</button>
+      <button onclick="startEval()">Run 5-Pt Test</button>
+    </div>
+    <pre id="report"></pre>
+  </div>
+  <div id="target"></div>
+  <div id="gaze"></div>
+
+  <script>
+    const API = 'http://127.0.0.1:8000';
+    const ws = new WebSocket('ws://127.0.0.1:8000/ws/gaze');
+    let latest = null;
+    let mode = 'idle'; // idle | calib | eval
+    let dots = [];
+    let idx = 0;
+    let collected = [];
+
+    const statusEl = document.getElementById('status');
+    const liveEl = document.getElementById('live');
+    const targetEl = document.getElementById('target');
+    const gazeEl = document.getElementById('gaze');
+    const instEl = document.getElementById('instructions');
+    const reportEl = document.getElementById('report');
+
+    ws.onopen = () => statusEl.textContent = 'Connected (WebSocket OK)';
+    ws.onclose = () => statusEl.textContent = 'Disconnected';
+    ws.onmessage = (ev) => {
+      const d = JSON.parse(ev.data);
+      if (!d.detected) {
+        liveEl.textContent = 'No face detected';
+        return;
+      }
+      latest = d;
+      liveEl.textContent = `Latency: ${d.latency_ms} ms | Yaw: ${d.gaze_yaw_deg.toFixed(1)}° Pitch: ${d.gaze_pitch_deg.toFixed(1)}°`;
+      if (d.calibrated && d.x_px !== undefined) {
+        gazeEl.style.display = 'block';
+        gazeEl.style.left = d.x_px + 'px';
+        gazeEl.style.top = d.y_px + 'px';
+      }
+    };
+
+    function gridDots(coords) {
+      return coords.map(([fx, fy]) => ({
+        x: Math.round(window.innerWidth * fx),
+        y: Math.round(window.innerHeight * fy),
+      }));
+    }
+
+    function showDot() {
+      const dot = dots[idx];
+      targetEl.style.display = 'block';
+      targetEl.style.left = dot.x + 'px';
+      targetEl.style.top = dot.y + 'px';
+    }
+
+    function startCalib() {
+      mode = 'calib';
+      collected = [];
+      idx = 0;
+      dots = gridDots([
+        [0.1,0.1],[0.5,0.1],[0.9,0.1],
+        [0.1,0.5],[0.5,0.5],[0.9,0.5],
+        [0.1,0.9],[0.5,0.9],[0.9,0.9],
+      ]);
+      instEl.innerHTML = 'Calibration: look at dot <b>1/9</b> and press <b>SPACE</b>.';
+      showDot();
+    }
+
+    function startEval() {
+      mode = 'eval';
+      collected = [];
+      idx = 0;
+      dots = gridDots([[0.25,0.25],[0.75,0.25],[0.5,0.5],[0.25,0.75],[0.75,0.75]]);
+      instEl.innerHTML = 'Evaluation: look at dot <b>1/5</b> and press <b>SPACE</b>.';
+      showDot();
+    }
+
+    window.addEventListener('keydown', async (e) => {
+      if (e.code !== 'Space' || mode === 'idle' || !latest) return;
+      e.preventDefault();
+      const dot = dots[idx];
+      const sample = {
+        gaze_yaw_deg: latest.gaze_yaw_deg,
+        gaze_pitch_deg: latest.gaze_pitch_deg,
+        head_yaw_deg: latest.head_yaw_deg,
+        head_pitch_deg: latest.head_pitch_deg,
+        head_roll_deg: latest.head_roll_deg,
+        face_distance_cm: latest.face_distance_cm,
+        target_x_px: dot.x,
+        target_y_px: dot.y,
+      };
+      if (mode === 'eval') {
+        sample.pred_x_px = latest.x_px ?? 0;
+        sample.pred_y_px = latest.y_px ?? 0;
+      }
+      collected.push(sample);
+      idx++;
+
+      if (idx < dots.length) {
+        instEl.innerHTML = `${mode === 'calib' ? 'Calibration' : 'Evaluation'}: look at dot <b>${idx + 1}/${dots.length}</b> and press <b>SPACE</b>.`;
+        showDot();
+        return;
+      }
+
+      targetEl.style.display = 'none';
+      if (mode === 'calib') {
+        const res = await fetch(`${API}/calibrate`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(collected),
+        });
+        reportEl.textContent = JSON.stringify(await res.json(), null, 2);
+        instEl.innerHTML = 'Calibrated! Red dot is live. Now click <b>Run 5-Pt Test</b>.';
+      } else {
+        const res = await fetch(`${API}/evaluate`, {
+          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(collected),
+        });
+        reportEl.textContent = JSON.stringify(await res.json(), null, 2);
+        instEl.innerHTML = 'Done! Check your Euclidean mean/median/P95 error below.';
+      }
+      mode = 'idle';
+    });
+  </script>
+</body>
+</html>

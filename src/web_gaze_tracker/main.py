@@ -1,34 +1,168 @@
 import asyncio
+import math
+import time
 from dataclasses import asdict
+from typing import Any
+
+import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
+from web_gaze_tracker.calibration.api.contracts import (
+    CalibrationSampleDTO,
+    calibrate_v1,
+    map_to_screen_v1,
+)
+from web_gaze_tracker.calibration.infrastructure.poly_ridge import PolyRidgeCalibrator
 from web_gaze_tracker.face_capture.api.contracts import capture_frame_v1
-from web_gaze_tracker.face_capture.infrastructure.dummy import DummyFrameCapturer
+from web_gaze_tracker.face_capture.infrastructure.mediapipe_capture import MediaPipeFrameCapturer
 from web_gaze_tracker.gaze_inference.api.contracts import predict_gaze_v1
-from web_gaze_tracker.gaze_inference.infrastructure.dummy import DummyGazePredictor
-from web_gaze_tracker.calibration.api.contracts import map_to_screen_v1
-from web_gaze_tracker.calibration.infrastructure.dummy import DummyCalibrator
+from web_gaze_tracker.gaze_inference.infrastructure.l2cs_gaze import L2CSGazePredictor
 
-app = FastAPI(title="Web Gaze Tracker Service", version="0.1.0")
+app = FastAPI(title="Web Gaze Tracker Service", version="0.2.0")
 
-# Wired once at startup (later swapped via env var GAZE_MODEL_BACKEND)
-capturer = DummyFrameCapturer()
-predictor = DummyGazePredictor()
-calibrator = DummyCalibrator()
+# Allow standalone scripts/test_client.html (opened via file:// or localhost) to connect
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+capturer = MediaPipeFrameCapturer(camera_index=0)
+predictor = L2CSGazePredictor("models/l2cs_gaze360_resnet50.safetensors")
+calibrator = PolyRidgeCalibrator(alpha=1.0, min_cutoff=1.0, beta=0.007)
+
+_is_calibrated = False
+_train_mean_euclid: float | None = None
+_latest_features: dict[str, float] | None = None
+_total_frames = 0
+_detected_frames = 0
+
+
+class SamplePayload(BaseModel):
+    gaze_yaw_deg: float
+    gaze_pitch_deg: float
+    head_yaw_deg: float
+    head_pitch_deg: float
+    head_roll_deg: float
+    face_distance_cm: float
+    target_x_px: float
+    target_y_px: float
+
+
+class EvalSamplePayload(SamplePayload):
+    pred_x_px: float
+    pred_y_px: float
+
+
+def _regression_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> dict[str, float]:
+    diff = y_pred - y_true
+    mae = float(np.mean(np.abs(diff)))
+    mse = float(np.mean(diff ** 2))
+    rmse = float(np.sqrt(mse))
+    ss_res = float(np.sum(diff ** 2))
+    ss_tot = float(np.sum((y_true - np.mean(y_true)) ** 2))
+    r2 = float(1.0 - ss_res / ss_tot) if ss_tot > 1e-9 else 0.0
+    bias = float(np.mean(diff))
+    return {"mae": mae, "mse": mse, "rmse": rmse, "r2": r2, "bias": bias}
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "backend": "dummy"}
+def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "backend": "mediapipe+l2cs+polyridge",
+        "calibrated": _is_calibrated,
+        "tracking_availability": (_detected_frames / _total_frames) if _total_frames else 0.0,
+    }
+
+
+@app.post("/calibrate")
+def calibrate(samples: list[SamplePayload]) -> dict[str, Any]:
+    global _is_calibrated, _train_mean_euclid
+    dtos = [
+        CalibrationSampleDTO(
+            gaze_yaw_deg=s.gaze_yaw_deg,
+            gaze_pitch_deg=s.gaze_pitch_deg,
+            head_yaw_deg=s.head_yaw_deg,
+            head_pitch_deg=s.head_pitch_deg,
+            head_roll_deg=s.head_roll_deg,
+            face_distance_cm=s.face_distance_cm,
+            target_x_px=s.target_x_px,
+            target_y_px=s.target_y_px,
+        )
+        for s in samples
+    ]
+    calibrate_v1(calibrator, dtos)
+    _is_calibrated = True
+
+    # Compute train-set Euclidean error for generalization gap check
+    errs = []
+    for i, s in enumerate(dtos):
+        p = map_to_screen_v1(
+            calibrator,
+            s.gaze_yaw_deg,
+            s.gaze_pitch_deg,
+            s.head_yaw_deg,
+            s.head_pitch_deg,
+            s.head_roll_deg,
+            s.face_distance_cm,
+            timestamp_ms=float(i * 33),
+        )
+        errs.append(math.hypot(p.x_px - s.target_x_px, p.y_px - s.target_y_px))
+    _train_mean_euclid = float(np.mean(errs))
+    return {"status": "calibrated", "samples": len(dtos), "train_mean_euclidean_px": _train_mean_euclid}
+
+
+@app.post("/evaluate")
+def evaluate(samples: list[EvalSamplePayload], px_per_cm: float = 37.8, hit_radius_px: float = 100.0) -> dict[str, Any]:
+    if not samples:
+        return {"error": "No evaluation samples provided"}
+
+    tx = np.array([s.target_x_px for s in samples])
+    ty = np.array([s.target_y_px for s in samples])
+    px = np.array([s.pred_x_px for s in samples])
+    py = np.array([s.pred_y_px for s in samples])
+    dist_cm = np.array([max(s.face_distance_cm, 1.0) for s in samples])
+
+    euclid = np.hypot(px - tx, py - ty)
+    err_cm = euclid / px_per_cm
+    angular_deg = np.degrees(np.arctan2(err_cm, dist_cm))
+    mean_euclid = float(np.mean(euclid))
+
+    return {
+        "count": len(samples),
+        "euclidean_mean_px": mean_euclid,
+        "euclidean_median_px": float(np.median(euclid)),
+        "euclidean_p95_px": float(np.percentile(euclid, 95)),
+        "angular_mean_deg": float(np.mean(angular_deg)),
+        "hit_rate_pct": float(np.mean(euclid <= hit_radius_px) * 100.0),
+        "hit_radius_px": hit_radius_px,
+        "generalization_gap_px": (
+            mean_euclid - _train_mean_euclid if _train_mean_euclid is not None else None
+        ),
+        "tracking_availability_pct": (
+            (_detected_frames / _total_frames) * 100.0 if _total_frames else 0.0
+        ),
+        "x_metrics": _regression_metrics(tx, px),
+        "y_metrics": _regression_metrics(ty, py),
+    }
 
 
 @app.websocket("/ws/gaze")
 async def gaze_stream(websocket: WebSocket) -> None:
+    global _latest_features, _total_frames, _detected_frames
     await websocket.accept()
     try:
         while True:
+            t0 = time.perf_counter()
             frame = capture_frame_v1(capturer)
+            _total_frames += 1
+
             if frame is not None:
+                _detected_frames += 1
                 angle = predict_gaze_v1(
                     predictor,
                     frame.face_crop.data,
@@ -36,17 +170,38 @@ async def gaze_stream(websocket: WebSocket) -> None:
                     frame.face_crop.height,
                     frame.face_crop.channels,
                 )
-                point = map_to_screen_v1(
-                    calibrator,
-                    angle.yaw_deg,
-                    angle.pitch_deg,
-                    frame.head_pose.yaw_deg,
-                    frame.head_pose.pitch_deg,
-                    frame.head_pose.roll_deg,
-                    frame.head_pose.face_distance_cm,
-                    frame.timestamp_ms,
-                )
-                await websocket.send_json(asdict(point))
-            await asyncio.sleep(1 / 30)  # ~30 Hz stream
+                latency_ms = (time.perf_counter() - t0) * 1000.0
+
+                payload: dict[str, Any] = {
+                    "detected": True,
+                    "calibrated": _is_calibrated,
+                    "timestamp_ms": frame.timestamp_ms,
+                    "latency_ms": round(latency_ms, 2),
+                    "gaze_yaw_deg": angle.yaw_deg,
+                    "gaze_pitch_deg": angle.pitch_deg,
+                    "gaze_confidence": angle.confidence,
+                    "head_yaw_deg": frame.head_pose.yaw_deg,
+                    "head_pitch_deg": frame.head_pose.pitch_deg,
+                    "head_roll_deg": frame.head_pose.roll_deg,
+                    "face_distance_cm": frame.head_pose.face_distance_cm,
+                }
+                if _is_calibrated:
+                    point = map_to_screen_v1(
+                        calibrator,
+                        angle.yaw_deg,
+                        angle.pitch_deg,
+                        frame.head_pose.yaw_deg,
+                        frame.head_pose.pitch_deg,
+                        frame.head_pose.roll_deg,
+                        frame.head_pose.face_distance_cm,
+                        frame.timestamp_ms,
+                    )
+                    payload.update(asdict(point))
+                _latest_features = payload
+                await websocket.send_json(payload)
+            else:
+                await websocket.send_json({"detected": False, "timestamp_ms": time.time() * 1000.0})
+
+            await asyncio.sleep(1 / 30)
     except WebSocketDisconnect:
         pass
