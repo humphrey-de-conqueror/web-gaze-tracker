@@ -32,7 +32,7 @@ app.add_middleware(
 
 capturer = MediaPipeFrameCapturer(camera_index=0)
 predictor = L2CSGazePredictor("models/l2cs_gaze360_resnet50.safetensors")
-calibrator = PolyRidgeCalibrator(alpha=1.0, min_cutoff=1.0, beta=0.007)
+calibrator = PolyRidgeCalibrator(min_cutoff=1.0, beta=0.007)
 
 _is_calibrated = False
 _train_mean_euclid: float | None = None
@@ -113,7 +113,7 @@ def calibrate(samples: list[SamplePayload]) -> dict[str, Any]:
         )
         errs.append(math.hypot(p.x_px - s.target_x_px, p.y_px - s.target_y_px))
     _train_mean_euclid = float(np.mean(errs))
-    return {"status": "calibrated", "samples": len(dtos), "train_mean_euclidean_px": _train_mean_euclid}
+    return {"status": "calibrated", "samples": len(dtos), "train_mean_euclidean_px": _train_mean_euclid, "alpha_x": calibrator.chosen_alpha_x, "alpha_y": calibrator.chosen_alpha_y}
 
 
 @app.post("/evaluate")

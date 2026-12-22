@@ -2,23 +2,33 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Web Gaze Tracker — Standalone Test Client</title>
+  <title>Web Gaze Tracker — 9-Pt Stare-to-Pop</title>
   <style>
     body { margin: 0; background: #111; color: #eee; font-family: system-ui, sans-serif; overflow: hidden; }
-    #hud { position: fixed; top: 12px; left: 12px; z-index: 10; background: rgba(0,0,0,0.75); padding: 12px 16px; border-radius: 8px; max-width: 360px; font-size: 13px; line-height: 1.45; }
-    #target { position: fixed; width: 28px; height: 28px; margin: -14px 0 0 -14px; border-radius: 50%; background: #22c55e; border: 3px solid #fff; display: none; z-index: 5; }
+    #hud { position: fixed; top: 12px; left: 12px; z-index: 10; background: rgba(0,0,0,0.78); padding: 12px 16px; border-radius: 8px; max-width: 380px; font-size: 13px; line-height: 1.45; }
+    #target {
+      position: fixed; width: 32px; height: 32px; margin: -16px 0 0 -16px;
+      border-radius: 50%; background: #22c55e; border: 3px solid #fff;
+      display: none; z-index: 5; transition: transform 0.15s ease, opacity 0.2s ease;
+    }
+    #target.jitter { animation: jitter 0.22s infinite alternate; background: #f59e0b; }
+    #target.burst { transform: scale(2.2); opacity: 0; background: #38bdf8; }
+    @keyframes jitter {
+      from { transform: translate(-2px, -1px) scale(0.94); }
+      to   { transform: translate(2px, 1px) scale(1.08); }
+    }
     #gaze { position: fixed; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; background: rgba(239,68,68,0.85); pointer-events: none; display: none; z-index: 4; }
     button { background: #2563eb; color: #fff; border: none; padding: 6px 12px; border-radius: 6px; cursor: pointer; margin-right: 6px; margin-top: 6px; }
-    pre { white-space: pre-wrap; font-size: 11px; background: #000; padding: 8px; border-radius: 6px; max-height: 280px; overflow: auto; }
+    pre { white-space: pre-wrap; font-size: 11px; background: #000; padding: 8px; border-radius: 6px; max-height: 300px; overflow: auto; }
   </style>
 </head>
 <body>
   <div id="hud">
     <div><strong>Status:</strong> <span id="status">Connecting...</span></div>
     <div id="live">Latency: -- ms | Yaw/Pitch: --</div>
-    <div id="instructions">Click <b>Start 9-Pt Calibration</b>, look at each green dot, and press <b>SPACE</b>.</div>
+    <div id="instructions">Click <b>Start Calibration</b> and stare at each dot (~2s) until it pops.</div>
     <div>
-      <button onclick="startCalib()">Start 9-Pt Calibration</button>
+      <button onclick="startCalib()">Start Calibration</button>
       <button onclick="startEval()">Run 5-Pt Test</button>
     </div>
     <pre id="report"></pre>
@@ -29,8 +39,13 @@
   <script>
     const API = 'http://127.0.0.1:8000';
     const ws = new WebSocket('ws://127.0.0.1:8000/ws/gaze');
-    let latest = null;
+    const STARE_MS = 2000;
+    const SETTLE_MS = 800; // ignore first 0.5s while eyes travel to the dot
+
     let mode = 'idle'; // idle | calib | eval
+    let capturing = false;
+    let dotStartTime = 0;
+    let buf = [];
     let dots = [];
     let idx = 0;
     let collected = [];
@@ -50,14 +65,22 @@
         liveEl.textContent = 'No face detected';
         return;
       }
-      latest = d;
       liveEl.textContent = `Latency: ${d.latency_ms} ms | Yaw: ${d.gaze_yaw_deg.toFixed(1)}° Pitch: ${d.gaze_pitch_deg.toFixed(1)}°`;
       if (d.calibrated && d.x_px !== undefined) {
         gazeEl.style.display = 'block';
         gazeEl.style.left = d.x_px + 'px';
         gazeEl.style.top = d.y_px + 'px';
       }
+      if (capturing && (performance.now() - dotStartTime) >= SETTLE_MS) {
+        buf.push(d);
+      }
     };
+
+    function median(arr, key) {
+      const vals = arr.map(item => item[key] ?? 0).sort((a, b) => a - b);
+      const mid = Math.floor(vals.length / 2);
+      return vals.length % 2 ? vals[mid] : (vals[mid - 1] + vals[mid]) / 2;
+    }
 
     function gridDots(coords) {
       return coords.map(([fx, fy]) => ({
@@ -66,11 +89,25 @@
       }));
     }
 
-    function showDot() {
+    function startDot() {
       const dot = dots[idx];
+      buf = [];
+      targetEl.className = '';
       targetEl.style.display = 'block';
       targetEl.style.left = dot.x + 'px';
       targetEl.style.top = dot.y + 'px';
+      requestAnimationFrame(() => targetEl.classList.add('jitter'));
+
+      dotStartTime = performance.now();
+      capturing = true;
+      instEl.innerHTML = `${mode === 'calib' ? 'Calibration' : 'Evaluation'}: stare at dot <b>${idx + 1}/${dots.length}</b>...`;
+
+      setTimeout(async () => {
+        capturing = false;
+        targetEl.classList.remove('jitter');
+        targetEl.classList.add('burst');
+        await commitDot();
+      }, STARE_MS);
     }
 
     function startCalib() {
@@ -82,8 +119,7 @@
         [0.1,0.5],[0.5,0.5],[0.9,0.5],
         [0.1,0.9],[0.5,0.9],[0.9,0.9],
       ]);
-      instEl.innerHTML = 'Calibration: look at dot <b>1/9</b> and press <b>SPACE</b>.';
-      showDot();
+      startDot();
     }
 
     function startEval() {
@@ -91,53 +127,53 @@
       collected = [];
       idx = 0;
       dots = gridDots([[0.25,0.25],[0.75,0.25],[0.5,0.5],[0.25,0.75],[0.75,0.75]]);
-      instEl.innerHTML = 'Evaluation: look at dot <b>1/5</b> and press <b>SPACE</b>.';
-      showDot();
+      startDot();
     }
 
-    window.addEventListener('keydown', async (e) => {
-      if (e.code !== 'Space' || mode === 'idle' || !latest) return;
-      e.preventDefault();
+    async function commitDot() {
       const dot = dots[idx];
-      const sample = {
-        gaze_yaw_deg: latest.gaze_yaw_deg,
-        gaze_pitch_deg: latest.gaze_pitch_deg,
-        head_yaw_deg: latest.head_yaw_deg,
-        head_pitch_deg: latest.head_pitch_deg,
-        head_roll_deg: latest.head_roll_deg,
-        face_distance_cm: latest.face_distance_cm,
-        target_x_px: dot.x,
-        target_y_px: dot.y,
-      };
-      if (mode === 'eval') {
-        sample.pred_x_px = latest.x_px ?? 0;
-        sample.pred_y_px = latest.y_px ?? 0;
+      if (buf.length > 0) {
+        const sample = {
+          gaze_yaw_deg: median(buf, 'gaze_yaw_deg'),
+          gaze_pitch_deg: median(buf, 'gaze_pitch_deg'),
+          head_yaw_deg: median(buf, 'head_yaw_deg'),
+          head_pitch_deg: median(buf, 'head_pitch_deg'),
+          head_roll_deg: median(buf, 'head_roll_deg'),
+          face_distance_cm: median(buf, 'face_distance_cm'),
+          target_x_px: dot.x,
+          target_y_px: dot.y,
+        };
+        if (mode === 'eval') {
+          sample.pred_x_px = median(buf, 'x_px');
+          sample.pred_y_px = median(buf, 'y_px');
+        }
+        collected.push(sample);
       }
-      collected.push(sample);
       idx++;
 
       if (idx < dots.length) {
-        instEl.innerHTML = `${mode === 'calib' ? 'Calibration' : 'Evaluation'}: look at dot <b>${idx + 1}/${dots.length}</b> and press <b>SPACE</b>.`;
-        showDot();
+        setTimeout(startDot, 300);
         return;
       }
 
-      targetEl.style.display = 'none';
-      if (mode === 'calib') {
-        const res = await fetch(`${API}/calibrate`, {
-          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(collected),
-        });
-        reportEl.textContent = JSON.stringify(await res.json(), null, 2);
-        instEl.innerHTML = 'Calibrated! Red dot is live. Now click <b>Run 5-Pt Test</b>.';
-      } else {
-        const res = await fetch(`${API}/evaluate`, {
-          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(collected),
-        });
-        reportEl.textContent = JSON.stringify(await res.json(), null, 2);
-        instEl.innerHTML = 'Done! Check your Euclidean mean/median/P95 error below.';
-      }
-      mode = 'idle';
-    });
+      setTimeout(async () => {
+        targetEl.style.display = 'none';
+        if (mode === 'calib') {
+          const res = await fetch(`${API}/calibrate`, {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(collected),
+          });
+          reportEl.textContent = JSON.stringify(await res.json(), null, 2);
+          instEl.innerHTML = 'Calibrated (auto-tuned alpha)! Now click <b>Run 5-Pt Test</b>.';
+        } else {
+          const res = await fetch(`${API}/evaluate`, {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(collected),
+          });
+          reportEl.textContent = JSON.stringify(await res.json(), null, 2);
+          instEl.innerHTML = 'Done! Check your Euclidean mean/median/P95 error below.';
+        }
+        mode = 'idle';
+      }, 250);
+    }
   </script>
 </body>
 </html>
