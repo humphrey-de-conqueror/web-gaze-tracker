@@ -38,7 +38,15 @@ app.add_middleware(
 )
 
 capturer = MediaPipeFrameCapturer(camera_index=0)
-predictor = EthXGazeEstimator(device="cpu")
+import os
+
+_npu_url = os.getenv("NPU_URL")
+if _npu_url:
+    from web_gaze_tracker.gaze_inference.infrastructure.remote_npu_gaze import RemoteNPUGazePredictor
+    predictor = RemoteNPUGazePredictor(base_url=_npu_url)
+    print(f"[main] Using remote NPU gaze predictor at {_npu_url}")
+else:
+    predictor = EthXGazeEstimator(device="cpu")
 calibrator = PolyRidgeCalibrator(min_cutoff=1.0, beta=0.007)
 
 _is_calibrated = False
@@ -191,9 +199,7 @@ def evaluate(samples: list[EvalSamplePayload], px_per_cm: float = 37.8, hit_radi
         "generalization_gap_px": (
             mean_euclid - _train_mean_euclid if _train_mean_euclid is not None else None
         ),
-        "tracking_availability_pct": min(100.0, max(0.0, ())
-            (_detected_frames / _total_frames) * 100.0 if _total_frames else 0.0
-        ),
+        "tracking_availability_pct": min(100.0, max(0.0, (_detected_frames / _total_frames) * 100.0)) if _total_frames > 0 else 0.0,
         "x_metrics": _regression_metrics(tx, px),
         "y_metrics": _regression_metrics(ty, py),
     }
@@ -217,10 +223,12 @@ def recenter(samples: list[RecenterPayload]) -> dict[str, Any]:
     raw_oy = float(np.median([s.pred_y_px - s.target_y_px for s in samples]))
     # Clamp to +-60 px so a single bad hold/blink can never corrupt the whole screen
     # Re-enable recenter now that pure denormalized gaze has ~22px scatter on both axes
-    if len(samples) >= 4:
-        # Damped recenter (0.6x) + safe clamp prevents overshooting past zero
-        _offset_x = float(np.clip(raw_ox, -180.0, 180.0))
-        _offset_y = float(np.clip(raw_oy, -150.0, 150.0))
+    if os.getenv("DISABLE_RECENTER") == "1":
+        _offset_x, _offset_y = 0.0, 0.0
+    elif len(samples) >= 4:
+        # Damped recenter (0.6x) + tight +-60 px clamp prevents overshooting
+        _offset_x = float(np.clip(0.6 * raw_ox, -60.0, 60.0))
+        _offset_y = float(np.clip(0.6 * raw_oy, -60.0, 60.0))
     print(f"[recenter] n={len(samples)} raw=({raw_ox:.1f}, {raw_oy:.1f}) clamped=({_offset_x:.1f}, {_offset_y:.1f})")
     return {"status": "recentered", "offset_x_px": _offset_x, "offset_y_px": _offset_y, "raw_offset_x_px": raw_ox, "raw_offset_y_px": raw_oy}
 

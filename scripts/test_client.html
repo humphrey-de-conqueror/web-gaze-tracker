@@ -77,21 +77,22 @@
 <style>
   /* Smooth glide from 16th dot to center for recenter cat */
   .cat-glide-transition {
-    transition: left 1.4s cubic-bezier(0.22, 1, 0.36, 1),
-                top 1.4s cubic-bezier(0.22, 1, 0.36, 1),
+    transition: left 3.0s cubic-bezier(0.22, 1, 0.36, 1),
+                top 3.0s cubic-bezier(0.22, 1, 0.36, 1),
                 transform 0.25s ease !important;
   }
   #recenter-hint {
     position: fixed;
-    top: 24px;
+    top: 50%;
     left: 50%;
-    transform: translateX(-50%);
-    background: rgba(15, 23, 42, 0.88);
+    transform: translate(36px, -50%);
+    background: rgba(15, 23, 42, 0.90);
     color: #fff;
-    padding: 10px 18px;
-    border-radius: 999px;
+    padding: 8px 14px;
+    border-radius: 12px;
     font-size: 15px;
     font-weight: 600;
+    white-space: nowrap;
     z-index: 9999;
     pointer-events: none;
     display: none;
@@ -99,7 +100,7 @@
 </style>
 </head>
 <body>
-<div id="recenter-hint">Once the cat turns orange, keep hitting Space to attack it!</div>
+<div id="recenter-hint">Hit Space to attack when it turns orange!</div>
   <div id="hud">
     <div><strong>Status:</strong> <span id="status">Connecting...</span></div>
     <div id="live">Latency: -- ms | Yaw/Pitch: --</div>
@@ -258,22 +259,34 @@
       targetEl.className = '';
       const centerPt = pt(0.50, 0.50);
       const hintEl = document.getElementById('recenter-hint');
-      if (hintEl) hintEl.style.display = 'block';
-
       // Start calibration request while keeping the cat visible at dot 16
       const calPromise = fetch(`${API}/calibrate`, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(collected),
       }).then((r) => r.json());
 
-      // Smoothly glide cat from dot 16 to center
+      // Place hint right beside the cat at dot 16 before gliding
+      if (hintEl) {
+        hintEl.style.left = targetEl.style.left;
+        hintEl.style.top = targetEl.style.top;
+        hintEl.style.display = 'block';
+        hintEl.classList.add('cat-glide-transition');
+        void hintEl.offsetWidth;
+      }
+
+      // Smoothly glide cat + hint together from dot 16 to center (3.0s)
       targetEl.style.display = 'block';
       targetEl.classList.add('cat-glide-transition');
       void targetEl.offsetWidth; // force reflow so transition always plays
       targetEl.style.left = `${centerPt.x}px`;
       targetEl.style.top = `${centerPt.y}px`;
+      if (hintEl) {
+        hintEl.style.left = `${centerPt.x}px`;
+        hintEl.style.top = `${centerPt.y}px`;
+      }
 
-      const [calReport] = await Promise.all([calPromise, sleep(1450)]);
+      const [calReport] = await Promise.all([calPromise, sleep(3100)]);
       targetEl.classList.remove('cat-glide-transition');
+      if (hintEl) hintEl.classList.remove('cat-glide-transition');
 
       // Dynamic stability-gated recenter: Space-to-attack at center
       mode = 'eval';
@@ -579,6 +592,17 @@
       }
     }, true);
   })();
+</script>
+
+<script>
+  document.addEventListener('keydown', (e) => {
+    if (e.code === 'Space') {
+      const hint = document.getElementById('recenter-hint');
+      if (hint && hint.style.display !== 'none') {
+        hint.style.display = 'none';
+      }
+    }
+  }, true);
 </script>
 </body>
 </html>
