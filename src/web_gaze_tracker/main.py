@@ -145,6 +145,9 @@ def evaluate(samples: list[EvalSamplePayload], px_per_cm: float = 37.8, hit_radi
     err_cm = euclid / px_per_cm
     angular_deg = np.degrees(np.arctan2(err_cm, dist_cm))
     mean_euclid = float(np.mean(euclid))
+    print('[evaluate] per-point residuals:')
+    for i in range(len(samples)):
+        print(f'  pt{i+1}: target=({tx[i]:.0f}, {ty[i]:.0f}) pred=({px[i]:.0f}, {py[i]:.0f}) err=({px[i]-tx[i]:+.0f}, {py[i]-ty[i]:+.0f}) euclid={euclid[i]:.0f}px')
 
     return {
         "count": len(samples),
