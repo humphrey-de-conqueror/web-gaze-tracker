@@ -17,8 +17,8 @@ class PolyRidgeCalibrator:
     def __init__(
         self,
         alphas: Sequence[float] = (0.5, 1.0, 2.0, 5.0),
-        min_cutoff: float = 1.0,
-        beta: float = 0.007,
+        min_cutoff: float = 0.15,
+        beta: float = 0.002,
     ) -> None:
         self._alphas = np.array(alphas, dtype=np.float64)
         self._gaze_scaler = StandardScaler()
@@ -52,8 +52,8 @@ class PolyRidgeCalibrator:
             gaze_poly = self._poly.transform(self._gaze_scaler.transform(gaze))
 
         # Relative head pose (deg / 10) and relative distance shift, safely clamped
-        d_hy = np.clip((head_yaw - self._base_head_yaw) / 10.0, -3.0, 3.0)
-        d_hp = np.clip((head_pitch - self._base_head_pitch) / 10.0, -3.0, 3.0)
+        d_hy = np.clip((head_yaw - self._base_head_yaw) / 40.0, -1.0, 1.0)
+        d_hp = np.clip((head_pitch - self._base_head_pitch) / 40.0, -1.0, 1.0)
         d_hr = np.clip((head_roll - self._base_head_roll) / 10.0, -3.0, 3.0)
         d_dist = np.clip((face_dist - self._base_dist_cm) / max(self._base_dist_cm, 1.0), -0.5, 0.5)
 
@@ -125,16 +125,19 @@ class PolyRidgeCalibrator:
 
         tr_px = self._model_x.predict(X_x)
         tr_py = self._model_y.predict(X_y)
-        print(
+        diag_line = (
             f"[diag] kept={len(y_x)}/{len(samples)} | alpha=({self.chosen_alpha_x}, {self.chosen_alpha_y}) | "
             f"train_rmse=({np.sqrt(np.mean((tr_px - y_x)**2)):.1f}, {np.sqrt(np.mean((tr_py - y_y)**2)):.1f})px | "
             f"base=(hy={self._base_head_yaw:.1f}, hp={self._base_head_pitch:.1f}, hr={self._base_head_roll:.1f}, dist={self._base_dist_cm:.1f}cm) | "
             f"head_x=(hy={self._model_x.coef_[-3]:.1f}, hr={self._model_x.coef_[-2]:.1f}, dist={self._model_x.coef_[-1]:.1f}) | "
             f"head_y=(hp={self._model_y.coef_[-3]:.1f}, hr={self._model_y.coef_[-2]:.1f}, dist={self._model_y.coef_[-1]:.1f})"
         )
+        self.last_diag = diag_line
+        print(diag_line)
 
         self._filter_x.reset()
         self._filter_y.reset()
+        self._smooth_dist_cm = None
         self._is_fitted = True
 
     def map_to_screen(
@@ -158,12 +161,12 @@ class PolyRidgeCalibrator:
         rot_shift = np.hypot(head_yaw_deg - self._base_head_yaw, head_pitch_deg - self._base_head_pitch)
         dist_shift = abs(face_distance_cm - self._base_dist_cm) / max(self._base_dist_cm, 1.0)
         if rot_shift > 10.0 or dist_shift > 0.20:
-            # Blend gaze prediction slightly slower when posture shifts dramatically
-            self._filter_x.min_cutoff = 0.6
-            self._filter_y.min_cutoff = 0.6
+            # Extra fixation damping when posture shifts far from calibration baseline
+            self._filter_x.min_cutoff = 0.10
+            self._filter_y.min_cutoff = 0.10
         else:
-            self._filter_x.min_cutoff = 1.0
-            self._filter_y.min_cutoff = 1.0
+            self._filter_x.min_cutoff = 0.15
+            self._filter_y.min_cutoff = 0.15
 
         X_x, X_y = self._build_features(
             np.array([gaze_yaw_deg], dtype=np.float64),
@@ -177,6 +180,21 @@ class PolyRidgeCalibrator:
 
         raw_x = float(self._model_x.predict(X_x)[0])
         raw_y = float(self._model_y.predict(X_y)[0])
+
+        # Geometric distance scaling around screen center (heavy smoothing + deadband + clamp)
+        base_d = max(float(getattr(self, "_base_dist_cm", 0.0)), 1.0)
+        cur_d = max(float(face_distance_cm), 1.0)
+        if not hasattr(self, "_smooth_dist_cm") or self._smooth_dist_cm is None:
+            self._smooth_dist_cm = cur_d
+        else:
+            self._smooth_dist_cm = 0.05 * cur_d + 0.95 * self._smooth_dist_cm
+        sw = getattr(self, "_screen_w", None)
+        sh = getattr(self, "_screen_h", None)
+        if sw and sh and base_d > 10.0 and abs(self._smooth_dist_cm - base_d) > 3.0:
+            scale = float(np.clip(self._smooth_dist_cm / base_d, 0.80, 1.25))
+            cx, cy = float(sw) * 0.5, float(sh) * 0.5
+            raw_x = cx + (raw_x - cx) * scale
+            raw_y = cy + (raw_y - cy) * scale
 
         t_sec = timestamp_ms / 1000.0
         smooth_x = self._filter_x(raw_x, t_sec)

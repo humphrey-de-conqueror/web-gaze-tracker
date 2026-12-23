@@ -98,8 +98,58 @@
     display: none;
   }
 </style>
+
+<style>
+  #card-grid {
+    position: fixed;
+    inset: 90px 48px 48px 48px;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    grid-template-rows: repeat(3, 1fr);
+    gap: 24px;
+    z-index: 10;
+    pointer-events: none;
+  }
+  body.calibrating #card-grid {
+    display: none;
+  }
+  body.calibrating {
+    background: #000 !important;
+  }
+  .gaze-card {
+    background: rgba(30, 41, 59, 0.72);
+    border: 2px solid rgba(148, 163, 184, 0.25);
+    border-radius: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: rgba(226, 232, 240, 0.78);
+    font: 600 18px/1.2 system-ui, sans-serif;
+    transition: border-color 120ms ease, background 120ms ease, transform 120ms ease;
+  }
+  .gaze-card.active {
+    border-color: #22c55e;
+    background: rgba(34, 197, 94, 0.22);
+    color: #ffffff;
+    transform: scale(1.03);
+  }
+</style>
+
 </head>
 <body>
+
+<div id="card-grid">
+  <div class="gaze-card">Card 1 (Top-Left)</div>
+  <div class="gaze-card">Card 2 (Top-Center)</div>
+  <div class="gaze-card">Card 3 (Top-Right)</div>
+  <div class="gaze-card">Card 4 (Mid-Left)</div>
+  <div class="gaze-card">Card 5 (Center)</div>
+  <div class="gaze-card">Card 6 (Mid-Right)</div>
+  <div class="gaze-card">Card 7 (Bot-Left)</div>
+  <div class="gaze-card">Card 8 (Bot-Center)</div>
+  <div class="gaze-card">Card 9 (Bot-Right)</div>
+</div>
+
 <div id="recenter-hint">Hit Space to attack when it turns green!</div>
   <div id="hud">
     <div><strong>Status:</strong> <span id="status">Connecting...</span></div>
@@ -161,10 +211,12 @@
       liveEl.textContent = `Latency: ${d.latency_ms} ms | Yaw: ${d.gaze_yaw_deg.toFixed(1)}° Pitch: ${d.gaze_pitch_deg.toFixed(1)}°`;
       if (mode === 'idle' && d.calibrated && d.x_px !== undefined) {
         gazeEl.style.display = 'block';
-        gazeEl.style.left = d.x_px + 'px';
-        gazeEl.style.top = d.y_px + 'px';
+        window._gazeTargetX = d.x_px;
+        window._gazeTargetY = d.y_px;
       } else {
         gazeEl.style.display = 'none';
+        window._gazeTargetX = undefined;
+        window._gazeTargetY = undefined;
       }
 
       if (mode === 'calib' && recording) {
@@ -626,5 +678,69 @@
     }
   }, true);
 </script>
+
+<script>
+  function requestCalFullscreen() {
+    if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen().catch(() => {});
+    }
+  }
+
+  // Highlight whichever card the live gaze cursor is currently inside
+  setInterval(() => {
+    const grid = document.getElementById('card-grid');
+    if (!grid || document.body.classList.contains('calibrating')) return;
+    const pred = window._lastPred;
+    if (!pred || typeof pred.x_px !== 'number' || typeof pred.y_px !== 'number') return;
+    const cards = grid.querySelectorAll('.gaze-card');
+    for (const card of cards) {
+      const r = card.getBoundingClientRect();
+      const inside = pred.x_px >= r.left && pred.x_px <= r.right &&
+                     pred.y_px >= r.top && pred.y_px <= r.bottom;
+      card.classList.toggle('active', inside);
+    }
+  }, 50);
+
+  // Enter fullscreen automatically when Start Cat Calibration or Validate Accuracy is clicked
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    const label = btn.textContent || '';
+    if (label.includes('Start Cat Calibration') || label.includes('Validate Accuracy')) {
+      requestCalFullscreen();
+    }
+  }, true);
+</script>
+
+
+<script>
+  (function startGazeGlide() {
+    let curX = null, curY = null;
+    function tick() {
+      const tx = window._gazeTargetX;
+      const ty = window._gazeTargetY;
+      if (tx !== undefined && ty !== undefined) {
+        if (curX === null || curY === null) {
+          curX = tx;
+          curY = ty;
+        } else {
+          // Exponential glide at display refresh rate (smooth A -> B without feeling sluggish)
+          curX += (tx - curX) * 0.25;
+          curY += (ty - curY) * 0.25;
+          if (Math.abs(tx - curX) < 0.5) curX = tx;
+          if (Math.abs(ty - curY) < 0.5) curY = ty;
+        }
+        gazeEl.style.left = curX + 'px';
+        gazeEl.style.top = curY + 'px';
+      } else {
+        curX = null;
+        curY = null;
+      }
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  })();
+</script>
+
 </body>
 </html>
