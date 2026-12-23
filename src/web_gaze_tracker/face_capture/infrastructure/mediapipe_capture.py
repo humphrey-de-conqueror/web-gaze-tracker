@@ -25,7 +25,9 @@ class MediaPipeFrameCapturer:
         if not Path(model_path).exists():
             raise FileNotFoundError(f"MediaPipe model not found at: {model_path}")
 
+        self._camera_index = camera_index
         self._cap = cv2.VideoCapture(camera_index)
+        self._last_reopen_at = 0.0
         self._crop_size = crop_size
 
         base_options = mp_python.BaseOptions(model_asset_path=model_path)
@@ -38,9 +40,24 @@ class MediaPipeFrameCapturer:
         )
         self._landmarker = vision.FaceLandmarker.create_from_options(options)
 
+    def _ensure_camera(self) -> bool:
+        if self._cap is not None and self._cap.isOpened():
+            return True
+        now = time.monotonic()
+        if now - self._last_reopen_at < 1.0:
+            return False
+        self._last_reopen_at = now
+        if self._cap is not None:
+            self._cap.release()
+        self._cap = cv2.VideoCapture(self._camera_index)
+        return self._cap.isOpened()
+
     def capture(self) -> FrameCaptureDTO | None:
+        if not self._ensure_camera():
+            return None
         ok, frame_bgr = self._cap.read()
         if not ok or frame_bgr is None:
+            self._cap.release()
             return None
 
         h, w = frame_bgr.shape[:2]
